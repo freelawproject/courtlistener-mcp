@@ -3,7 +3,6 @@ and the sending of each batch to the citation-lookup API."""
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from dataclasses import dataclass, field, fields
 from typing import Any
@@ -116,20 +115,9 @@ class CitationJob:
 
     @classmethod
     def from_dict(cls, data: dict) -> CitationJob:
-        """Load a job stored with ``to_dict``; missing fields default.
-
-        Jobs stored before references were kept by type hold
-        ``{"ref_count": 3, "ref_breakdown": "1 full, 2 short"}``.
-        """
+        """Load a job stored with ``to_dict``; missing fields default."""
         names = {f.name for f in fields(cls)}
-        data = {k: v for k, v in data.items() if k in names}
-        refs: dict = data.get("resource_refs", {})
-        for key, value in refs.items():
-            if "ref_breakdown" in value:
-                parts = value["ref_breakdown"].split(", ")
-                matches = [re.fullmatch(r"(\d+) (.+)", p) for p in parts]
-                refs[key] = {m[2]: int(m[1]) for m in matches if m}
-        return cls(**data)
+        return cls(**{k: v for k, v in data.items() if k in names})
 
     def to_dict(self) -> dict:
         """The job as JSON-ready data for the session store.

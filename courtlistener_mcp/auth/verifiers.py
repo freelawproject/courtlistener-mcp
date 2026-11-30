@@ -71,7 +71,7 @@ class CachedTokenVerifier(TokenVerifier):
 
     def client_id(self, info: TokenInfo) -> str:
         """The OAuth client *info* belongs to. API tokens have none; an
-        OAuth token cached before client ids were recorded is unknown."""
+        OAuth token whose introspection gave no client id is unknown."""
         if self.kind == TokenKind.API:
             return NO_CLIENT_ID
         return info.get("client_id") or UNKNOWN_CLIENT_ID

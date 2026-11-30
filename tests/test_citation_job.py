@@ -165,45 +165,6 @@ class TestStorage:
         stored = json.loads(json.dumps(job.to_dict()))
         assert CitationJob.from_dict(stored) == job
 
-    def test_loads_references_stored_as_a_breakdown(self):
-        job = CitationJob.from_dict(
-            {
-                "resource_refs": {
-                    "1 U.S. 1": {
-                        "ref_count": 3,
-                        "ref_breakdown": "1 full, 2 short",
-                    }
-                },
-                "unique_citations": ["1 U.S. 1"],
-            }
-        )
-        assert job.references("1 U.S. 1") == {"full": 1, "short": 2}
-
-    def test_skips_malformed_parts_of_a_stored_breakdown(self):
-        job = CitationJob.from_dict(
-            {
-                "resource_refs": {
-                    "1 U.S. 1": {
-                        "ref_count": 2,
-                        "ref_breakdown": "full, 2 id.",
-                    }
-                }
-            }
-        )
-        assert job.references("1 U.S. 1") == {"id.": 2}
-
-    def test_loads_a_job_stored_before_input_case_names(self):
-        job = CitationJob.from_dict(
-            {
-                "resource_refs": {},
-                "unique_citations": ["1 U.S. 1"],
-                "verified": {},
-                "pending": ["1 U.S. 1"],
-            }
-        )
-        assert job.input_case_names == {}
-        assert job.pending == ["1 U.S. 1"]
-
 
 class TestVerifyNextBatch:
     def client(self, **lookup) -> MagicMock:
