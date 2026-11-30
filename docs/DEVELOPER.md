@@ -29,7 +29,7 @@ courtlistener_mcp/
     results.py       paging, query ids, field filtering
     opinions.py      opinion ordering and summaries
     documents.py     document text: fetching, chunking, snippet search
-    citation_*.py    citation analysis, jobs, matching and rendering
+    citations/       citation extraction, matching, jobs, results and analysis
     tags.py          tag schemas and error messages
     web.py           the web files under assets/, rendered for pages and app views
     wiki.py          the wiki API client, and the wiki tools' shared pieces
@@ -45,10 +45,9 @@ courtlistener_mcp/
 
 1. **One tool per module in `tools/`, named after the tool.** The `search_document` tool is `tools/search_document.py`. `tools/` holds nothing else except the registry and `base.py`.
 2. **Tools stay thin.** A tool declares its schema and annotations, checks its arguments, and calls into `lib/`. When a tool grows logic that isn't about MCP (fetching, matching, formatting, state), the logic moves to `lib/`. This holds even if only one tool uses it.
-3. **Every `lib/` module is named after a concept** (`opinions`, `citation_matching`, `wiki`), never `utils`, `helpers` or `misc`.
+3. **Every `lib/` module is named after a concept** (`opinions`, `documents`, `wiki`), never `utils`, `helpers` or `misc`.
    - New code joins the module for its concept, or starts a new one.
-   - Related modules share a prefix (`citation_jobs`, `citation_matching`, `citation_rendering`).
-   - When a concept outgrows one module, it becomes a subpackage (`lib/citations/`).
+   - When a concept outgrows one module, it becomes a subpackage whose modules are named for its parts (`lib/citations/`: `extraction`, `jobs`, `results`).
 4. **Imports flow one way:**
    - `settings`, `exceptions` and `tokens` import nothing else from the package.
    - `session` and `metrics` import only those (and `metrics` reads `session`).

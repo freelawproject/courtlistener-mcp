@@ -1,0 +1,175 @@
+"""Finding citations in text with eyecite, and describing what it found:
+citation types, keys, case names and reference counts."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, TypeAlias
+
+from eyecite import get_citations, resolve_citations
+from eyecite.models import (
+    CitationBase,
+    FullCaseCitation,
+    FullCitation,
+    FullJournalCitation,
+    FullLawCitation,
+    IdCitation,
+    ShortCaseCitation,
+    SupraCitation,
+    UnknownCitation,
+)
+
+Resolutions: TypeAlias = dict[Any, list[CitationBase]]
+
+TYPE_LABELS: dict[type[CitationBase], str] = {
+    FullCaseCitation: "full",
+    ShortCaseCitation: "short",
+    IdCitation: "id.",
+    SupraCitation: "supra",
+    FullLawCitation: "statute",
+    FullJournalCitation: "journal",
+    UnknownCitation: "unknown",
+}
+
+SLIP_PAGE = " None"
+
+
+async def find_citations(
+    text: str, *, resolve: bool = True
+) -> tuple[list[CitationBase], Resolutions]:
+    """Run eyecite's extraction (and resolution) in a worker thread.
+
+    Both are CPU-bound and pure Python; on a long opinion they take long
+    enough that running them on the event loop stalls every other request
+    on the worker. In a thread the GIL still serializes the work, but the
+    loop gets switched back in every few milliseconds, so other requests
+    keep moving. Resolutions are empty when *resolve* is false or nothing
+    was found.
+    """
+
+    def work() -> tuple[list[CitationBase], Resolutions]:
+        cites = get_citations(text)
+        resolutions = resolve_citations(cites) if resolve and cites else {}
+        return cites, resolutions
+
+    return await asyncio.to_thread(work)
+
+
+def citation_type_label(cite: CitationBase) -> str:
+    """Human-readable label for a citation type."""
+    return TYPE_LABELS.get(type(cite), type(cite).__name__)
+
+
+def canonical_key(cite: FullCitation) -> str:
+    """Canonical key for deduplication: 'volume reporter page'.
+
+    A slip opinion cited without a page gets the page ``None``.
+    """
+    g = cite.groups
+    return f"{g['volume']} {g['reporter']} {g['page']}"
+
+
+def is_slip_key(key: str) -> bool:
+    """Whether *key* is a slip opinion citation without a page."""
+    return key.endswith(SLIP_PAGE)
+
+
+def display_citation(key: str) -> str:
+    """*key* as shown to the model: a slip opinion's missing page is
+    ``___``, as courts write it, not ``None``."""
+    if is_slip_key(key):
+        return key.removesuffix("None") + "___"
+    return key
+
+
+def input_case_name(cite: FullCaseCitation) -> str | None:
+    """Extract the input case name from an eyecite FullCaseCitation.
+
+    Returns ``"Plaintiff v. Defendant"`` when both are present, otherwise
+    whichever single party name is available, or None.
+    """
+    meta = cite.metadata
+    plaintiff = getattr(meta, "plaintiff", None)
+    defendant = getattr(meta, "defendant", None)
+    if plaintiff and defendant:
+        return f"{plaintiff} v. {defendant}"
+    return plaintiff or defendant or None
+
+
+def split_resolutions(
+    resolutions: Resolutions,
+) -> tuple[
+    list[tuple[FullCaseCitation, list[CitationBase]]],
+    list[tuple[FullCitation, list[CitationBase]]],
+]:
+    """Eyecite's resources as cases and everything else (statutes,
+    journals), each with its full citation and its references."""
+    cases = []
+    others = []
+    for resource, cite_list in resolutions.items():
+        primary = resource.citation
+        if isinstance(primary, FullCaseCitation):
+            cases.append((primary, cite_list))
+        else:
+            others.append((primary, cite_list))
+    return cases, others
+
+
+def unresolved_citations(
+    cites: list[CitationBase], resolutions: Resolutions
+) -> list[CitationBase]:
+    """The citations eyecite couldn't tie to any resource."""
+    resolved_ids = {
+        id(c) for cite_list in resolutions.values() for c in cite_list
+    }
+    return [c for c in cites if id(c) not in resolved_ids]
+
+
+def count_by_type(cites: list[CitationBase]) -> dict[str, int]:
+    """Citations as ``{type: count}``."""
+    return dict(Counter(citation_type_label(c) for c in cites))
+
+
+def count_texts(cites: list[CitationBase]) -> dict[str, int]:
+    """Citations as ``{matched text: count}``."""
+    return dict(Counter(c.matched_text() or "" for c in cites))
+
+
+def group_by_type(cites: list[CitationBase]) -> dict[str, dict[str, int]]:
+    """Citations as ``{type: {matched text: count}}``.
+
+    Eyecite emits every occurrence of short forms (``id.``, ``supra``,
+    repeated short cites), so identical ones are counted, not repeated.
+    """
+    grouped: dict[str, list[CitationBase]] = {}
+    for c in cites:
+        grouped.setdefault(citation_type_label(c), []).append(c)
+    return {label: count_texts(group) for label, group in grouped.items()}
+
+
+@dataclass
+class ExtractionSummary:
+    """What both citation tools report about a text besides its cases:
+    how many citations it has, its statutes and other non-case
+    citations with their reference counts, and the citations eyecite
+    couldn't resolve, by type and text."""
+
+    occurrences: int
+    statutes: dict[str, int]
+    unresolved: dict[str, dict[str, int]]
+
+    @classmethod
+    def of(
+        cls, cites: list[CitationBase], resolutions: Resolutions
+    ) -> ExtractionSummary:
+        statutes: Counter[str] = Counter()
+        for primary, cite_list in split_resolutions(resolutions)[1]:
+            statutes[primary.matched_text()] += len(cite_list)
+        unresolved = unresolved_citations(cites, resolutions)
+        return cls(len(cites), dict(statutes), group_by_type(unresolved))
+
+    @property
+    def unresolved_count(self) -> int:
+        return sum(sum(texts.values()) for texts in self.unresolved.values())

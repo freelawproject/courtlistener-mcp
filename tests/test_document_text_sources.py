@@ -164,8 +164,9 @@ class TestTextSourceInResponses:
         client.citation_lookup.lookup_text.assert_awaited_once()
         sent = client.citation_lookup.lookup_text.await_args.args[0]
         assert "347 U.S. 483" in sent
-        assert output.startswith("Text source: xml_harvard.\n\n")
-        assert "347 U.S. 483" in output
+        assert output["text_source"] == "xml_harvard"
+        assert output["cases"][0]["citation"] == "347 U.S. 483"
+        assert output["cases"][0]["status"] == "not_found"
 
     def test_analyze_citations_uses_the_fallback(self):
         client = make_client({"plain_text": "no citations here"})
@@ -175,4 +176,5 @@ class TestTextSourceInResponses:
             output = asyncio.run(
                 AnalyzeCitationsTool().call({"opinion_id": 1})
             )
-        assert output == "Text source: plain_text.\n\nNo citations found."
+        assert output["text_source"] == "plain_text"
+        assert output["notes"] == ["No citations found."]

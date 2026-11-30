@@ -5,37 +5,29 @@
 **Analyze Citations**
 
 - **Source:** `courtlistener_mcp/tools/analyze_citations.py`
-- **Estimated definition size:** ~477 tokens (description ~225, input schema ~152; cl100k_base)
+- **Estimated definition size:** ~399 tokens (description ~157, input schema ~155; cl100k_base)
 - **Parameters:** 3 (0 required)
 - **Raw input schema:** [`analyze_citations.inputs.json`](./analyze_citations.inputs.json)
 
 ## Description
 
-Analyze and verify legal citations against CourtListener.
+Verify the legal citations in a text or opinion against
+CourtListener.
 
-Extracts all citations locally using eyecite, then verifies each
-unique case citation against CourtListener's database via the
-citation-lookup API. Returns case name, date, citation count,
-and verification status for each citation.
+Finds every citation and checks each case citation against
+CourtListener's case law. It flags citations whose case name doesn't
+match the case found, which can mean a hallucinated or mistaken
+citation. Returns JSON whose notes explain the statuses and flags
+present. In ``counts``, ``case_citations`` are the distinct
+``volume reporter page`` citations and ``clusters`` the distinct
+CourtListener cases they matched.
 
-For documents with more than 250 unique case citations, the first
-batch is verified immediately and a job_id is returned. Use
-resume_citation_analysis to continue verifying remaining citations.
+Each call verifies up to 250 distinct case citations. If there are
+more, call resume_citation_analysis with the job_id to verify the
+rest. To list citations without verifying them, use
+extract_citations.
 
-Terminology in the output:
-
-* **citation occurrence** — each citation as it appears in the text.
-* **unique citation string** — distinct ``volume reporter page``
-  triples (e.g., one case cited three times is one string).
-* **unique case cluster** — distinct CourtListener case clusters
-  after parallel-citation dedup (several strings may map to one).
-
-Case-name cross-check: when a citation verifies by reporter but
-its input case name differs significantly from the cluster's
-canonical name, a WARNING is emitted flagging a possible
-hallucinated citation.
-
-Input should include exactly one of opinion_id or cluster_id.
+Provide exactly one of text, opinion_id or cluster_id.
 
 ## Annotations
 
@@ -59,7 +51,7 @@ Legal text to analyze. Citations will be extracted locally and verified against 
 
 integer · optional
 
-Alternatively, if the opinion is available in CourtListener, you can provide the opinion ID
+ID of an opinion (the `opinion_id` in search results) whose citations to analyze.
 
 ### `cluster_id`
 

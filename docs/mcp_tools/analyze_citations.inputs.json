@@ -7,7 +7,7 @@
     },
     "opinion_id": {
       "type": "integer",
-      "description": "Alternatively, if the opinion is available in CourtListener, you can provide the opinion ID"
+      "description": "ID of an opinion (the `opinion_id` in search results) whose citations to analyze."
     },
     "cluster_id": {
       "type": "integer",

@@ -758,6 +758,20 @@ class TestAnalyzeCitationsClusterId:
         ):
             run(tool.call({"opinion_id": 1}))
 
+    def test_no_text_error_for_a_cluster_names_its_other_opinions(self):
+        tool = AnalyzeCitationsTool()
+        client = make_client(cluster_opinions={5: [10, 11]})
+        with (
+            patch.object(
+                AnalyzeCitationsTool, "get_client", return_value=client
+            ),
+            pytest.raises(
+                ValueError,
+                match=r"opinion 10 of cluster 5\. Its other opinions: 11",
+            ),
+        ):
+            run(tool.call({"cluster_id": 5}))
+
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["analyze_citations"].validate_arguments({"cluster_id": 123})
 
@@ -782,9 +796,10 @@ class TestAnalyzeCitationsClusterId:
         client.opinions.get.assert_called_once_with(
             10, fields=["html_with_citations"]
         )
-        assert "the main opinion of 2 in cluster 5" in output
-        assert "opinion_id: 11" in output
-        assert "No citations found." in output
+        [siblings, no_citations] = output["notes"]
+        assert "the main opinion of 2 in cluster 5" in siblings
+        assert "opinion_id: 11" in siblings
+        assert no_citations == "No citations found."
 
     def test_single_opinion_cluster_adds_no_note(self):
         tool = AnalyzeCitationsTool()
@@ -796,9 +811,12 @@ class TestAnalyzeCitationsClusterId:
             AnalyzeCitationsTool, "get_client", return_value=client
         ):
             output = run(tool.call({"cluster_id": 5}))
-        assert output == (
-            "Text source: html_with_citations.\n\nNo citations found."
-        )
+        assert output == {
+            "opinion_id": 10,
+            "text_source": "html_with_citations",
+            "counts": {"occurrences": 0},
+            "notes": ["No citations found."],
+        }
 
     def test_empty_cluster_raises(self):
         tool = AnalyzeCitationsTool()

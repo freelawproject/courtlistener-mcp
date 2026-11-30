@@ -9,8 +9,8 @@ from unittest.mock import patch
 import pytest
 
 from courtlistener_mcp.exceptions import ToolArgumentValidationError
-from courtlistener_mcp.lib import citation_analysis
-from courtlistener_mcp.lib.citation_analysis import find_citations
+from courtlistener_mcp.lib.citations import analysis, extraction
+from courtlistener_mcp.lib.citations.extraction import find_citations
 from courtlistener_mcp.tools import MCP_TOOLS
 
 TEXT = (
@@ -23,8 +23,8 @@ TEXT = (
 async def test_extraction_runs_off_the_event_loop():
     loop_thread = threading.get_ident()
     seen: dict[str, int] = {}
-    real_get = citation_analysis.get_citations
-    real_resolve = citation_analysis.resolve_citations
+    real_get = extraction.get_citations
+    real_resolve = extraction.resolve_citations
 
     def recording_get(text):
         seen["get"] = threading.get_ident()
@@ -35,10 +35,8 @@ async def test_extraction_runs_off_the_event_loop():
         return real_resolve(cites)
 
     with (
-        patch.object(citation_analysis, "get_citations", recording_get),
-        patch.object(
-            citation_analysis, "resolve_citations", recording_resolve
-        ),
+        patch.object(extraction, "get_citations", recording_get),
+        patch.object(extraction, "resolve_citations", recording_resolve),
     ):
         cites, resolutions = await find_citations(TEXT)
 
@@ -65,7 +63,7 @@ async def test_event_loop_keeps_running_during_extraction():
         return []
 
     task = asyncio.create_task(ticker())
-    with patch.object(citation_analysis, "get_citations", slow):
+    with patch.object(extraction, "get_citations", slow):
         await find_citations("anything")
     done.set()
     await task
@@ -83,12 +81,21 @@ async def test_no_resolution_when_not_asked():
 async def test_extract_citations_tool_output():
     tool = MCP_TOOLS["extract_citations"]
     resolved = await tool.call({"text": TEXT})
-    assert "Found 3 citation(s) referencing 2 unique case(s)" in resolved
+    assert resolved["counts"] == {
+        "occurrences": 3,
+        "cases": 2,
+        "statutes": 0,
+        "unresolved": 0,
+    }
     flat = await tool.call({"text": TEXT, "resolve": False})
-    assert flat.startswith("Found 3 citation(s):")
-    assert await tool.call({"text": "no cites here"}) == (
-        "No citations found."
-    )
+    assert flat["counts"] == {"occurrences": 3}
+    assert flat["citations"][0][0] == "full"
+    for resolve in (True, False):
+        empty = await tool.call({"text": "no cites here", "resolve": resolve})
+        assert empty == {
+            "counts": {"occurrences": 0},
+            "notes": ["No citations found."],
+        }
 
 
 @pytest.mark.asyncio
@@ -97,7 +104,7 @@ async def test_extract_citations_tool_output():
 )
 async def test_text_over_the_limit_is_rejected(tool_name):
     tool = MCP_TOOLS[tool_name]
-    too_long = "x" * (citation_analysis.MAX_TEXT_LENGTH + 1)
+    too_long = "x" * (analysis.MAX_TEXT_LENGTH + 1)
     with pytest.raises(ToolArgumentValidationError) as raised:
         await tool.call({"text": too_long})
     message = str(raised.value)
@@ -110,5 +117,6 @@ async def test_text_over_the_limit_is_rejected(tool_name):
 @pytest.mark.asyncio
 async def test_text_at_the_limit_is_accepted():
     tool = MCP_TOOLS["extract_citations"]
-    text = "x" * citation_analysis.MAX_TEXT_LENGTH
-    assert await tool.call({"text": text}) == "No citations found."
+    text = "x" * analysis.MAX_TEXT_LENGTH
+    result = await tool.call({"text": text})
+    assert result["counts"]["occurrences"] == 0

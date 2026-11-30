@@ -77,6 +77,11 @@ def describe_opinion(opinion: dict) -> str:
     return str(opinion["id"])
 
 
+def describe_opinions(opinions: list[dict]) -> str:
+    """Render summarized opinions as a comma-separated list for prose."""
+    return ", ".join(describe_opinion(opinion) for opinion in opinions)
+
+
 def add_opinion_ids(results: list[dict]) -> None:
     """Add ``opinion_id`` and ``cluster_opinions`` to opinion search results.
 
