@@ -27,6 +27,7 @@ from courtlistener_mcp.lib.opinions import (
     CLUSTER_OPINION_FIELDS,
     add_opinion_ids,
     describe_opinion,
+    describe_opinions,
     resolve_cluster_opinions,
     summarize_opinions,
 )
@@ -440,6 +441,11 @@ class TestSummarizeOpinions:
             "7 (per curiam)"
         )
         assert describe_opinion({"id": 7}) == "7"
+
+    def test_describe_opinions(self):
+        assert describe_opinions(
+            [{"id": 7}, {"id": 8, "author": "Kagan"}]
+        ) == ("7, 8 (Kagan)")
 
 
 class TestReadDocumentClusterId:

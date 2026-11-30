@@ -133,6 +133,15 @@ class TestRecordResults:
         assert job.verified["1 U.S. 1"]["status"] == 404
         assert job.verified["1 u.s. 1"]["status"] is None
 
+    def test_exact_match_takes_precedence(self):
+        batch = ["1 U.S. 1", "1 u.s. 1"]
+        job = CitationJob(unique_citations=batch, pending=list(batch))
+        job.record_results(
+            [{"citation": "1 u.s. 1", "status": 404, "clusters": []}], batch
+        )
+        assert job.verified["1 u.s. 1"]["status"] == 404
+        assert job.verified["1 U.S. 1"]["status"] is None
+
     def test_rate_limited_citation_stays_pending(self):
         job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
         job.record_results(
