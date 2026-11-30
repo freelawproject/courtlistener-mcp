@@ -71,10 +71,7 @@ async def resume_analysis(
     job = CitationJob.from_dict(stored)
 
     if not job.pending:
-        return {
-            "job_id": job_id,
-            "notes": ["This job is already complete: all citations verified."],
-        }
+        return resume_result(job_id, job, set())
 
     previously_verified = set(job.verified)
     rate_limit_detail = await job.verify_next_batch(

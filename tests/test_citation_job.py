@@ -399,6 +399,9 @@ class TestMultipleBatches:
             second = asyncio.run(
                 ResumeCitationAnalysisTool().call({"job_id": job_id})
             )
+            again = asyncio.run(
+                ResumeCitationAnalysisTool().call({"job_id": job_id})
+            )
         assert [len(batch) for batch in sent] == [
             MAX_CITATIONS_PER_REQUEST,
             11,
@@ -406,3 +409,13 @@ class TestMultipleBatches:
         assert sent[1][0] == "5 U.S. 1"
         assert second["counts"]["verified"] == count
         assert second["notes"][-1] == "All citations verified."
+        assert again == {
+            "job_id": job_id,
+            "counts": {
+                "case_citations": count,
+                "verified": count,
+                "pending": 0,
+            },
+            "notes": ["All citations verified."],
+            "cases": [],
+        }
