@@ -5,20 +5,16 @@
 **Extract Citations**
 
 - **Source:** `courtlistener_mcp/tools/extract_citations.py`
-- **Estimated definition size:** ~237 tokens (description ~63, input schema ~90; cl100k_base)
+- **Estimated definition size:** ~222 tokens (description ~53, input schema ~90; cl100k_base)
 - **Parameters:** 2 (1 required)
 - **Raw input schema:** [`extract_citations.inputs.json`](./extract_citations.inputs.json)
 
 ## Description
 
-Extract and resolve legal citations from text using eyecite.
-
-Runs locally with no API calls or rate limits. Handles all
-citation types: full case citations, id., supra, short cites,
-and statutes.
-
-Use this tool to understand the citation structure of a document
-before selectively verifying citations with analyze_citations.
+List the legal citations in a text without verifying them: case
+citations, statutes, short cites, id. and supra. With resolve, each
+short form is grouped under the case it refers to. Runs locally,
+with no API calls or rate limits.
 
 ## Annotations
 

@@ -166,7 +166,7 @@ For endpoints that don't have a dedicated tool — financial disclosures, opinio
 | Tool | What it does |
 | --- | --- |
 | `extract_citations` | Pull legal citations (cases, statutes, *id.*, *supra*, short cites) out of a block of text using [eyecite](https://github.com/freelawproject/eyecite). Runs entirely on the server — no API calls, no rate limits. Great for parsing briefs, opinions, or research notes. |
-| `analyze_citations` | Extract citations *and* verify each unique case citation against the CourtListener database. Returns the canonical case name, court, date, and a status (`good`, `bad`, `ambiguous`). Large jobs are batched and return a `job_id` for resumption. |
+| `analyze_citations` | Extract citations *and* verify each unique case citation against the CourtListener database. Returns JSON with each citation's status (`found`, `not_found`, `ambiguous`, …), the matched case's name, date and cluster id, and notes flagging likely fabricated citations. Large jobs are batched and return a `job_id` for resumption. |
 | `resume_citation_analysis` | Continue verifying remaining citations from an `analyze_citations` job that exceeded the per-call batch limit. |
 
 ### Account

@@ -8,7 +8,7 @@ Features:
 -
 
 Changes:
--
+- `extract_citations`, `analyze_citations` and `resume_citation_analysis` return JSON instead of a text report, like the other tools. Each case citation is one entry with its status, the matched case and its references by type; counts, statutes and unresolved citations get their own fields, and explanations, warnings and next steps go in `notes`, only when they apply. Both tools share one layout (`counts`, `cases`, `statutes` as `{text: count}`, `unresolved` as `{type: {text: count}}`, and a "No citations found." note); `extract_citations` gives each case's references by type plus `cited_as`, the forms it is cited in other than the bare citation, and now lists journal and other non-case citations under `statutes` as `analyze_citations` does. The case page URL is no longer repeated per case (a note gives its pattern from `cluster_id`), parallel citations leave out the one already cited, and the count of eyecite resources reported as "unique case clusters" is replaced by `clusters`, the number of distinct CourtListener cases matched. References are now counted across every resource sharing a citation string; before, page-less slip opinion citations like "597 U. S. ___" reported only the last resource's references (1 instead of 107 on Dobbs). Page-less slip opinion citations show as `597 U. S. ___` instead of `597 U. S. None`. The Antigravity plugin's citation skill and the README describe the new output, and the plugin moves to 1.1.1.
 
 Fixes:
 -

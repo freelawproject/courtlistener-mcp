@@ -3,10 +3,15 @@ it in chunks, and searching it for snippets."""
 
 import math
 import re
+from dataclasses import dataclass
 
 from courtlistener import AsyncCourtListener
 from courtlistener.exceptions import CourtListenerAPIError
 
+from courtlistener_mcp.lib.opinions import (
+    describe_opinions,
+    resolve_cluster_opinions,
+)
 from courtlistener_mcp.session import get_session
 
 OPINION_TEXT_FIELDS = [
@@ -53,6 +58,55 @@ async def fetch_document_text(
                 )
                 return text, field
     return None
+
+
+@dataclass
+class OpinionText:
+    """An opinion's text and the field it came from. ``cluster_opinions``
+    lists its cluster's opinions, main first, when it was fetched by
+    cluster id."""
+
+    text: str
+    text_source: str
+    opinion_id: int
+    cluster_opinions: list[dict]
+
+
+async def fetch_opinion_text(
+    client: AsyncCourtListener,
+    *,
+    opinion_id: int | None = None,
+    cluster_id: int | None = None,
+) -> OpinionText:
+    """Fetch an opinion's text by its id, or a cluster's main opinion's
+    by the cluster's id.
+
+    Raises ValueError when the opinion has no text.
+    """
+    cluster_opinions: list[dict] = []
+    if cluster_id is not None:
+        cluster_opinions = await resolve_cluster_opinions(cluster_id, client)
+        opinion_id = cluster_opinions[0]["id"]
+    if opinion_id is None:
+        raise ValueError("Provide opinion_id or cluster_id.")
+
+    fetched = await fetch_document_text("opinion", opinion_id, client)
+    if fetched:
+        text, text_source = fetched
+        return OpinionText(text, text_source, opinion_id, cluster_opinions)
+    if cluster_id is None:
+        raise ValueError(
+            "Text not available for opinion ID. If this id came from a "
+            "search result it may be a cluster_id, which is a separate "
+            "id-space; pass it as cluster_id instead."
+        )
+    message = (
+        f"Text not available for opinion {opinion_id} of cluster {cluster_id}."
+    )
+    if len(cluster_opinions) > 1:
+        others = describe_opinions(cluster_opinions[1:])
+        message += f" Its other opinions: {others}."
+    raise ValueError(message)
 
 
 def document_not_found(document_type: str, document_id: int) -> str:

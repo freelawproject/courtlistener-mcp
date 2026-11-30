@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from courtlistener.exceptions import CourtListenerAPIError
 from eyecite import get_citations, resolve_citations
 
-from courtlistener_mcp.lib.citation_jobs import (
+from courtlistener_mcp.lib.citations.jobs import (
     MAX_CITATIONS_PER_REQUEST,
     CitationJob,
 )
@@ -41,11 +40,19 @@ class TestFromResolutions:
 
     def test_counts_references_by_type(self):
         job = job_from(TEXT)
-        count, breakdown = job.references("347 U.S. 483")
-        assert count == 3
-        assert "1 full" in breakdown
-        assert "1 short" in breakdown
-        assert "1 id." in breakdown
+        assert job.references("347 U.S. 483") == {
+            "full": 1,
+            "short": 1,
+            "id.": 1,
+        }
+
+    def test_adds_up_references_from_resources_sharing_a_key(self):
+        job = job_from(
+            "Smith v. Jones, 597 U. S. ___ (2022). "
+            "Doe v. Roe, 597 U. S. ___ (2022)."
+        )
+        [key] = job.unique_citations
+        assert job.references(key) == {"full": 2}
 
     def test_keeps_the_input_case_name(self):
         job = job_from(TEXT)
@@ -73,9 +80,16 @@ class TestRecordResults:
                         {
                             "id": 7,
                             "case_name": "A v. B",
+                            "date_filed": "1800-01-01",
+                            "citation_count": 3,
                             "docket": 9,
                             "citations": [
-                                {"volume": 1, "reporter": "U.S.", "page": 1}
+                                {"volume": 1, "reporter": "U.S.", "page": 1},
+                                {
+                                    "volume": 2,
+                                    "reporter": "L. Ed.",
+                                    "page": None,
+                                },
                             ],
                         }
                     ],
@@ -84,10 +98,15 @@ class TestRecordResults:
             ["1 U.S. 1"],
         )
         assert job.pending == []
-        [cluster] = job.verified["1 U.S. 1"]["clusters"]
-        assert cluster["cluster_id"] == 7
-        assert cluster["docket_id"] == 9
-        assert cluster["citations"] == ["1 U.S. 1"]
+        assert job.verified["1 U.S. 1"]["clusters"] == [
+            {
+                "cluster_id": 7,
+                "case_name": "A v. B",
+                "date_filed": "1800-01-01",
+                "citation_count": 3,
+                "citations": ["1 U.S. 1"],
+            }
+        ]
 
     def test_matches_results_case_insensitively(self):
         job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
@@ -96,6 +115,32 @@ class TestRecordResults:
             ["1 U.S. 1"],
         )
         assert job.verified["1 U.S. 1"]["status"] == 404
+
+    def test_matches_results_ignoring_surrounding_whitespace(self):
+        job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
+        job.record_results(
+            [{"citation": " 1 U.S. 1 ", "status": 404, "clusters": []}],
+            ["1 U.S. 1"],
+        )
+        assert job.verified["1 U.S. 1"]["status"] == 404
+
+    def test_first_batch_citation_wins_a_case_insensitive_match(self):
+        batch = ["1 U.S. 1", "1 u.s. 1"]
+        job = CitationJob(unique_citations=batch, pending=list(batch))
+        job.record_results(
+            [{"citation": "1 U.s. 1", "status": 404, "clusters": []}], batch
+        )
+        assert job.verified["1 U.S. 1"]["status"] == 404
+        assert job.verified["1 u.s. 1"]["status"] is None
+
+    def test_exact_match_takes_precedence(self):
+        batch = ["1 U.S. 1", "1 u.s. 1"]
+        job = CitationJob(unique_citations=batch, pending=list(batch))
+        job.record_results(
+            [{"citation": "1 u.s. 1", "status": 404, "clusters": []}], batch
+        )
+        assert job.verified["1 u.s. 1"]["status"] == 404
+        assert job.verified["1 U.S. 1"]["status"] is None
 
     def test_rate_limited_citation_stays_pending(self):
         job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
@@ -120,6 +165,33 @@ class TestStorage:
         stored = json.loads(json.dumps(job.to_dict()))
         assert CitationJob.from_dict(stored) == job
 
+    def test_loads_references_stored_as_a_breakdown(self):
+        job = CitationJob.from_dict(
+            {
+                "resource_refs": {
+                    "1 U.S. 1": {
+                        "ref_count": 3,
+                        "ref_breakdown": "1 full, 2 short",
+                    }
+                },
+                "unique_citations": ["1 U.S. 1"],
+            }
+        )
+        assert job.references("1 U.S. 1") == {"full": 1, "short": 2}
+
+    def test_skips_malformed_parts_of_a_stored_breakdown(self):
+        job = CitationJob.from_dict(
+            {
+                "resource_refs": {
+                    "1 U.S. 1": {
+                        "ref_count": 2,
+                        "ref_breakdown": "full, 2 id.",
+                    }
+                }
+            }
+        )
+        assert job.references("1 U.S. 1") == {"id.": 2}
+
     def test_loads_a_job_stored_before_input_case_names(self):
         job = CitationJob.from_dict(
             {
@@ -130,6 +202,34 @@ class TestStorage:
             }
         )
         assert job.input_case_names == {}
+        assert job.pending == ["1 U.S. 1"]
+
+
+class TestVerifyNextBatch:
+    def client(self, **lookup) -> MagicMock:
+        client = MagicMock()
+        client.citation_lookup.lookup_text = AsyncMock(**lookup)
+        return client
+
+    def test_passes_retry_on_rate_limit_to_the_client(self):
+        client = self.client(return_value=[])
+        job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
+        asyncio.run(job.verify_next_batch(client, retry_on_rate_limit=True))
+        client.citation_lookup.lookup_text.assert_awaited_once_with(
+            "1 U.S. 1", retry_on_rate_limit=True
+        )
+
+    def test_makes_no_request_when_nothing_is_pending(self):
+        client = self.client(return_value=[])
+        assert asyncio.run(CitationJob().verify_next_batch(client)) is None
+        client.citation_lookup.lookup_text.assert_not_awaited()
+
+    def test_other_api_errors_are_raised(self):
+        error = CourtListenerAPIError(500, {}, MagicMock())
+        client = self.client(side_effect=error)
+        job = CitationJob(unique_citations=["1 U.S. 1"], pending=["1 U.S. 1"])
+        with pytest.raises(CourtListenerAPIError):
+            asyncio.run(job.verify_next_batch(client))
         assert job.pending == ["1 U.S. 1"]
 
 
@@ -149,6 +249,56 @@ class TestAnalyzeThenResume:
         set_session(InMemorySession())
         yield
         set_session(None)
+
+    def test_rate_limited_resume_says_so(self):
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        client.citation_lookup.lookup_text = AsyncMock(
+            side_effect=CourtListenerAPIError(429, {}, MagicMock())
+        )
+        with (
+            patch.object(
+                AnalyzeCitationsTool, "get_client", return_value=client
+            ),
+            patch.object(
+                ResumeCitationAnalysisTool, "get_client", return_value=client
+            ),
+        ):
+            first = asyncio.run(AnalyzeCitationsTool().call({"text": TEXT}))
+            resumed = asyncio.run(
+                ResumeCitationAnalysisTool().call({"job_id": first["job_id"]})
+            )
+        assert resumed["cases"] == []
+        assert resumed["counts"]["pending"] == 2
+        assert "Rate limited" in resumed["notes"][-1]
+
+    def test_resume_with_wait_lets_the_client_retry(self):
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=None)
+        client.citation_lookup.lookup_text = AsyncMock(
+            side_effect=CourtListenerAPIError(429, {}, MagicMock())
+        )
+        with (
+            patch.object(
+                AnalyzeCitationsTool, "get_client", return_value=client
+            ),
+            patch.object(
+                ResumeCitationAnalysisTool, "get_client", return_value=client
+            ),
+        ):
+            first = asyncio.run(AnalyzeCitationsTool().call({"text": TEXT}))
+            asyncio.run(
+                ResumeCitationAnalysisTool().call(
+                    {"job_id": first["job_id"], "wait": True}
+                )
+            )
+        calls = client.citation_lookup.lookup_text.await_args_list
+        assert [c.kwargs["retry_on_rate_limit"] for c in calls] == [
+            False,
+            True,
+        ]
 
     def test_rate_limited_analysis_resumes_from_the_stored_job(self):
         client = MagicMock()
@@ -172,16 +322,18 @@ class TestAnalyzeThenResume:
             ),
         ):
             first = asyncio.run(AnalyzeCitationsTool().call({"text": TEXT}))
-            job_id = re.search(r"Job ID: (\w+)", first).group(1)
-            assert "Verification: 0 of 2 verified." in first
-            assert "Rate limited" in first
+            job_id = first["job_id"]
+            assert first["counts"]["verified"] == 0
+            assert first["counts"]["case_citations"] == 2
+            assert "Rate limited" in first["notes"][-1]
 
             resumed = asyncio.run(
                 ResumeCitationAnalysisTool().call({"job_id": job_id})
             )
-        assert "Verification: 2 of 2 verified." in resumed
-        assert "Newly verified (2)" in resumed
-        assert "References in document: 3" in resumed
+        assert resumed["counts"]["verified"] == 2
+        assert resumed["counts"]["pending"] == 0
+        assert len(resumed["cases"]) == 2
+        assert sum(resumed["cases"][0]["references"].values()) == 3
         stored = asyncio.run(get_session().get_citation_analysis(job_id))
         assert CitationJob.from_dict(stored).pending == []
 
@@ -241,12 +393,13 @@ class TestMultipleBatches:
             ),
         ):
             first = asyncio.run(AnalyzeCitationsTool().call({"text": text}))
-            job_id = re.search(r"Job ID: (\w+)", first).group(1)
-            assert (
-                f"Verification: {MAX_CITATIONS_PER_REQUEST - 1} of {count}"
-                in first
-            )
+            job_id = first["job_id"]
+            assert first["counts"]["verified"] == MAX_CITATIONS_PER_REQUEST - 1
+            assert first["counts"]["case_citations"] == count
             second = asyncio.run(
+                ResumeCitationAnalysisTool().call({"job_id": job_id})
+            )
+            again = asyncio.run(
                 ResumeCitationAnalysisTool().call({"job_id": job_id})
             )
         assert [len(batch) for batch in sent] == [
@@ -254,5 +407,15 @@ class TestMultipleBatches:
             11,
         ]
         assert sent[1][0] == "5 U.S. 1"
-        assert f"Verification: {count} of {count} verified." in second
-        assert "All citations verified!" in second
+        assert second["counts"]["verified"] == count
+        assert second["notes"][-1] == "All citations verified."
+        assert again == {
+            "job_id": job_id,
+            "counts": {
+                "case_citations": count,
+                "verified": count,
+                "pending": 0,
+            },
+            "notes": ["All citations verified."],
+            "cases": [],
+        }

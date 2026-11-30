@@ -2,43 +2,33 @@ from __future__ import annotations
 
 from mcp.types import ToolAnnotations
 
-from courtlistener_mcp.lib.citation_analysis import (
+from courtlistener_mcp.lib.citations.analysis import (
     MAX_TEXT_LENGTH,
     analyze_text,
 )
-from courtlistener_mcp.lib.documents import fetch_document_text
-from courtlistener_mcp.lib.opinions import (
-    describe_opinion,
-)
-from courtlistener_mcp.tools.base import MCPTool, resolve_document_arguments
+from courtlistener_mcp.lib.citations.results import cluster_note
+from courtlistener_mcp.lib.documents import fetch_opinion_text
+from courtlistener_mcp.tools.base import MCPTool
 
 
 class AnalyzeCitationsTool(MCPTool):
-    """Analyze and verify legal citations against CourtListener.
+    """Verify the legal citations in a text or opinion against
+    CourtListener.
 
-    Extracts all citations locally using eyecite, then verifies each
-    unique case citation against CourtListener's database via the
-    citation-lookup API. Returns case name, date, citation count,
-    and verification status for each citation.
+    Finds every citation and checks each case citation against
+    CourtListener's case law. It flags citations whose case name doesn't
+    match the case found, which can mean a hallucinated or mistaken
+    citation. Returns JSON whose notes explain the statuses and flags
+    present. In ``counts``, ``case_citations`` are the distinct
+    ``volume reporter page`` citations and ``clusters`` the distinct
+    CourtListener cases they matched.
 
-    For documents with more than 250 unique case citations, the first
-    batch is verified immediately and a job_id is returned. Use
-    resume_citation_analysis to continue verifying remaining citations.
+    Each call verifies up to 250 distinct case citations. If there are
+    more, call resume_citation_analysis with the job_id to verify the
+    rest. To list citations without verifying them, use
+    extract_citations.
 
-    Terminology in the output:
-
-    * **citation occurrence** — each citation as it appears in the text.
-    * **unique citation string** — distinct ``volume reporter page``
-      triples (e.g., one case cited three times is one string).
-    * **unique case cluster** — distinct CourtListener case clusters
-      after parallel-citation dedup (several strings may map to one).
-
-    Case-name cross-check: when a citation verifies by reporter but
-    its input case name differs significantly from the cluster's
-    canonical name, a WARNING is emitted flagging a possible
-    hallucinated citation.
-
-    Input should include exactly one of opinion_id or cluster_id.
+    Provide exactly one of text, opinion_id or cluster_id.
     """
 
     name: str = "analyze_citations"
@@ -65,8 +55,8 @@ class AnalyzeCitationsTool(MCPTool):
                 "opinion_id": {
                     "type": "integer",
                     "description": (
-                        "Alternatively, if the opinion is available "
-                        "in CourtListener, you can provide the opinion ID"
+                        "ID of an opinion (the `opinion_id` in search "
+                        "results) whose citations to analyze."
                     ),
                 },
                 "cluster_id": {
@@ -84,54 +74,28 @@ class AnalyzeCitationsTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
-        text = arguments.get("text")
-        opinion_id = arguments.get("opinion_id")
-        cluster_id = arguments.get("cluster_id")
-
+    async def call(self, arguments: dict) -> dict:
         self.require_one_of(arguments, "text", "opinion_id", "cluster_id")
         self.check_max_length(arguments, "text", MAX_TEXT_LENGTH)
 
-        note = ""
         async with self.get_client() as client:
-            siblings = ""
-            if text is None:
-                _, opinion_id, resolved = await resolve_document_arguments(
-                    arguments, client
-                )
-                if len(resolved) > 1:
-                    others = ", ".join(
-                        describe_opinion(opinion) for opinion in resolved[1:]
-                    )
-                    siblings = (
-                        "Analyze the others separately, one call per "
-                        f"opinion_id: {others}."
-                    )
-                    note = (
-                        f"Analyzed opinion {opinion_id}, the main opinion "
-                        f"of {len(resolved)} in cluster {cluster_id}. "
-                        f"{siblings}\n\n"
-                    )
-
-            if opinion_id is not None:
-                fetched = await fetch_document_text(
-                    "opinion", opinion_id, client
-                )
-                text = fetched[0] if fetched else None
-                if fetched:
-                    note += f"Text source: {fetched[1]}.\n\n"
-                if not text:
-                    if cluster_id is not None:
-                        raise ValueError(
-                            f"Text not available for opinion {opinion_id} "
-                            f"of cluster {cluster_id}. {siblings}".strip()
-                        )
-                    raise ValueError(
-                        "Text not available for opinion ID. If this id "
-                        "came from a search result it may be a "
-                        "cluster_id, which is a separate id-space; pass "
-                        "it as cluster_id instead."
-                    )
-
-            assert text is not None  # for mypy
-            return note + await analyze_text(text, client)
+            text = arguments.get("text")
+            if text is not None:
+                return await analyze_text(text, client)
+            opinion = await fetch_opinion_text(
+                client,
+                opinion_id=arguments.get("opinion_id"),
+                cluster_id=arguments.get("cluster_id"),
+            )
+            note = cluster_note(
+                opinion.opinion_id,
+                arguments.get("cluster_id"),
+                opinion.cluster_opinions,
+            )
+            notes = [note] if note else []
+            result = await analyze_text(opinion.text, client, notes=notes)
+            return {
+                "opinion_id": opinion.opinion_id,
+                "text_source": opinion.text_source,
+                **result,
+            }
