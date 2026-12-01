@@ -13,7 +13,7 @@ Changes:
 - `analyze_citations` reduces an opinion's HTML or XML to its visible text before finding citations. Tags and page headers had split citations and attached the wrong case names; on Dobbs it now finds 1,128 citations instead of 916, and far fewer found citations are flagged for a case-name mismatch.
 
 Fixes:
--
+- `extract_citations` and `analyze_citations` no longer fail on a citation without a volume, such as the loose-leaf `Pens. Plan Guide (CCH) P 23962R`.
 
 ### 1.3.2 - 2026-11-30
 

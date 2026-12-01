@@ -70,7 +70,8 @@ def citation_type_label(cite: CitationBase) -> str:
 
 
 def canonical_key(cite: FullCitation) -> str:
-    """Canonical key for deduplication: 'volume reporter page'.
+    """Canonical key for deduplication: 'volume reporter page', without
+    the volume when the citation has none (a loose-leaf reporter).
 
     A slip opinion cited without a page gets the page ``None`` and,
     when the text names the case, the name after a comma
@@ -78,8 +79,8 @@ def canonical_key(cite: FullCitation) -> str:
     the same volume gets its own key.
     """
     g = cite.groups
-    key = f"{g['volume']} {g['reporter']} {g['page']}"
-    if g["page"] is None and isinstance(cite, FullCaseCitation):
+    key = " ".join(str(g[k]) for k in ("volume", "reporter", "page") if k in g)
+    if g.get("page") is None and isinstance(cite, FullCaseCitation):
         name = input_case_name(cite)
         if name:
             key += f", {name}"

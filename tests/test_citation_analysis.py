@@ -532,6 +532,18 @@ class TestExtraction:
         )
         assert result["cases"][0]["citation"] == "586 U. S. ___"
 
+    def test_citation_without_a_volume(self):
+        cites, resolutions = extracted(
+            "See Smith v. Jones, Pens. Plan Guide (CCH) P 23962R "
+            "(9th Cir. 1990)."
+        )
+        result = extraction_result(cites, resolutions)
+        assert (
+            result["cases"][0]["citation"] == "Pens. Plan Guide (CCH) 23962R"
+        )
+        job = CitationJob.from_resolutions(resolutions)
+        assert job.pending == ["Pens. Plan Guide (CCH) 23962R"]
+
     def test_slip_opinions_in_one_volume_get_their_own_entries(self):
         cites, resolutions = extracted(
             "See Smith v. Jones, 597 U. S. ___ (2022). The court also held, "
