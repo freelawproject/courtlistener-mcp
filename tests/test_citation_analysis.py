@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 from eyecite import get_citations, resolve_citations
 
-from courtlistener_mcp.lib.citations.extraction import ExtractionSummary
+from courtlistener_mcp.lib.citations.extraction import (
+    ExtractionSummary,
+    display_citation,
+    find_citations,
+    is_slip_key,
+)
 from courtlistener_mcp.lib.citations.jobs import CitationJob
 from courtlistener_mcp.lib.citations.matching import (
     CASE_NAME_MATCH_THRESHOLD,
@@ -327,6 +333,32 @@ class TestVerificationEntryOtherStatuses:
         entry = verification_entry("586 U. S. None", result, {"full": 1})
         assert entry["citation"] == "586 U. S. ___"
 
+    def test_slip_opinion_has_the_name_in_the_text(self):
+        result = {"status": None, "error_message": "No page"}
+        entry = verification_entry(
+            "586 U. S. None, Smith v. Jones",
+            result,
+            {"full": 1},
+            "Smith v. Jones",
+        )
+        assert entry == {
+            "citation": "586 U. S. ___",
+            "name_in_text": "Smith v. Jones",
+            "status": "unresolvable",
+            "reason": "No page",
+            "references": {"full": 1},
+        }
+
+    def test_only_slip_opinions_carry_the_name_without_a_match(self):
+        entry = verification_entry(
+            "100 U.S. 1", {"status": 404}, {"full": 1}, "Smith v. Jones"
+        )
+        assert entry == {
+            "citation": "100 U.S. 1",
+            "status": "not_found",
+            "references": {"full": 1},
+        }
+
     def test_unresolvable_gives_the_reason(self):
         result = {"status": None, "error_message": "No result returned by API"}
         entry = verification_entry("586 U. S. None", result, {"full": 1})
@@ -500,6 +532,45 @@ class TestExtraction:
         )
         assert result["cases"][0]["citation"] == "586 U. S. ___"
 
+    def test_citation_without_a_volume(self):
+        cites, resolutions = extracted(
+            "See Smith v. Jones, Pens. Plan Guide (CCH) P 23962R "
+            "(9th Cir. 1990)."
+        )
+        result = extraction_result(cites, resolutions)
+        assert (
+            result["cases"][0]["citation"] == "Pens. Plan Guide (CCH) 23962R"
+        )
+        job = CitationJob.from_resolutions(resolutions)
+        assert job.pending == ["Pens. Plan Guide (CCH) 23962R"]
+
+    def test_slip_opinions_in_one_volume_get_their_own_entries(self):
+        cites, resolutions = extracted(
+            "See Smith v. Jones, 597 U. S. ___ (2022). The court also held, "
+            "in Doe v. Roe, 597 U. S. ___ (2022), that it was so. See "
+            "Smith, 597 U. S., at ___."
+        )
+        job = CitationJob.from_resolutions(resolutions)
+        result = analysis_result(
+            "abc123", job, ExtractionSummary.of(cites, resolutions)
+        )
+        assert result["counts"]["case_citations"] == 2
+        assert result["counts"]["pending"] == 0
+        assert "notes" not in result or not any(
+            "WARNING" in note for note in result["notes"]
+        )
+        assert [
+            (case["citation"], case["name_in_text"], case["status"])
+            for case in result["cases"]
+        ] == [
+            ("597 U. S. ___", "Smith v. Jones", "unresolvable"),
+            ("597 U. S. ___", "Doe v. Roe", "unresolvable"),
+        ]
+        assert [case["references"] for case in result["cases"]] == [
+            {"full": 1, "short": 1},
+            {"full": 1},
+        ]
+
     def test_case_cited_once_in_full_has_no_cited_as(self):
         result = extraction_result(
             *extracted("Gideon v. Wainwright, 372 U.S. 335 (1963).")
@@ -591,3 +662,58 @@ def test_statute_references_add_up_across_resources():
     resolutions = {Resource(first): [first, second], Resource(third): [third]}
     summary = ExtractionSummary.of([first, second, third], resolutions)
     assert summary.statutes == {"42 U.S.C. § 1983": 3}
+
+
+class TestSlipKeys:
+    @pytest.mark.parametrize(
+        "key, display",
+        [
+            ("586 U. S. None", "586 U. S. ___"),
+            ("586 U. S. None, Smith v. Jones", "586 U. S. ___"),
+            ("1 Robb, Pat. Cas. None", "1 Robb, Pat. Cas. ___"),
+            (
+                "1 Robb, Pat. Cas. None, Smith v. Jones",
+                "1 Robb, Pat. Cas. ___",
+            ),
+        ],
+    )
+    def test_slip_keys(self, key, display):
+        assert is_slip_key(key)
+        assert display_citation(key) == display
+
+    def test_keys_with_a_page_are_left_alone(self):
+        assert not is_slip_key("1 Robb, Pat. Cas. 5")
+        assert display_citation("1 Robb, Pat. Cas. 5") == "1 Robb, Pat. Cas. 5"
+
+
+OPINION_HTML = (
+    '<div><p class="center">Cite as: 597 U. S. ____ (2022)</p>'
+    "<p>See <i>New York State Rifle &amp; Pistol Assn., Inc.</i> v. "
+    '<i>Bruen</i>, <span class="citation no-link">597 U. S. ___</span> '
+    "(2022).</p></div>"
+)
+
+
+class TestMarkup:
+    def test_names_come_from_the_visible_text(self):
+        _, resolutions = asyncio.run(find_citations(OPINION_HTML, markup=True))
+        job = CitationJob.from_resolutions(resolutions)
+        assert job.unique_citations == [
+            "597 U. S. None",
+            "597 U. S. None, Pistol Assn., Inc. v. Bruen",
+        ]
+
+    def test_citations_broken_across_lines_are_found(self):
+        cites, _ = asyncio.run(
+            find_citations(
+                "<p>In <i>Roe</i> v. <i>Wade</i>, 410\n   U. S. 113 "
+                "(1973).</p>",
+                markup=True,
+            )
+        )
+        assert [c.matched_text() for c in cites] == ["410 U. S. 113"]
+
+    def test_raw_markup_loses_the_name(self):
+        _, resolutions = asyncio.run(find_citations(OPINION_HTML))
+        job = CitationJob.from_resolutions(resolutions)
+        assert job.unique_citations == ["597 U. S. None"]

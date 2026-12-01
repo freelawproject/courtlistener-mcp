@@ -36,13 +36,17 @@ async def extract_citations(text: str, resolve: bool = True) -> dict:
 
 
 async def analyze_text(
-    text: str, client: AsyncCourtListener, *, notes: list[str] | None = None
+    text: str,
+    client: AsyncCourtListener,
+    *,
+    notes: list[str] | None = None,
+    markup: bool = False,
 ) -> dict:
     """Analyze the citations in *text*: verify the first batch, store the
     job for ``resume_citation_analysis``, and build the result, adding
-    *notes* to its own."""
+    *notes* to its own. *markup* means *text* is HTML or XML."""
     notes = list(notes or [])
-    cites, resolutions = await find_citations(text)
+    cites, resolutions = await find_citations(text, markup=markup)
     if not cites:
         return no_citations(notes)
 
