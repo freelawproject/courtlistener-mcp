@@ -50,12 +50,7 @@ def token_info_key(token: str, kind: TokenKind) -> str:
 
 
 def document_key(document_type: str, document_id: int) -> str:
-    """Cache key for a document's text and the field it came from.
-
-    The ``v2`` keeps these JSON entries apart from the plain-text entries
-    older code cached under ``mcp:doc:{type}:{id}``, so old and new pods
-    sharing Redis during a rolling deploy never read each other's format.
-    """
+    """Cache key for a document's text and the field it came from."""
     return f"mcp:doc:v2:{document_type}:{document_id}"
 
 
