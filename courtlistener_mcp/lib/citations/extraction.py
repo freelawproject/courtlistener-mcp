@@ -8,7 +8,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, TypeAlias
 
-from eyecite import get_citations, resolve_citations
+from eyecite import clean_text, get_citations, resolve_citations
 from eyecite.models import (
     CitationBase,
     FullCaseCitation,
@@ -16,6 +16,7 @@ from eyecite.models import (
     FullJournalCitation,
     FullLawCitation,
     IdCitation,
+    ReferenceCitation,
     ShortCaseCitation,
     SupraCitation,
     UnknownCitation,
@@ -27,6 +28,7 @@ TYPE_LABELS: dict[type[CitationBase], str] = {
     FullCaseCitation: "full",
     ShortCaseCitation: "short",
     IdCitation: "id.",
+    ReferenceCitation: "reference",
     SupraCitation: "supra",
     FullLawCitation: "statute",
     FullJournalCitation: "journal",
@@ -34,10 +36,11 @@ TYPE_LABELS: dict[type[CitationBase], str] = {
 }
 
 SLIP_PAGE = " None"
+SLIP_NAME = SLIP_PAGE + ", "
 
 
 async def find_citations(
-    text: str, *, resolve: bool = True
+    text: str, *, resolve: bool = True, markup: bool = False
 ) -> tuple[list[CitationBase], Resolutions]:
     """Run eyecite's extraction (and resolution) in a worker thread.
 
@@ -46,11 +49,15 @@ async def find_citations(
     on the worker. In a thread the GIL still serializes the work, but the
     loop gets switched back in every few milliseconds, so other requests
     keep moving. Resolutions are empty when *resolve* is false or nothing
-    was found.
+    was found. With *markup*, *text* is HTML or XML, and is reduced to
+    its visible text first.
     """
 
     def work() -> tuple[list[CitationBase], Resolutions]:
-        cites = get_citations(text)
+        plain = (
+            clean_text(text, ["html", "all_whitespace"]) if markup else text
+        )
+        cites = get_citations(plain)
         resolutions = resolve_citations(cites) if resolve and cites else {}
         return cites, resolutions
 
@@ -65,22 +72,31 @@ def citation_type_label(cite: CitationBase) -> str:
 def canonical_key(cite: FullCitation) -> str:
     """Canonical key for deduplication: 'volume reporter page'.
 
-    A slip opinion cited without a page gets the page ``None``.
+    A slip opinion cited without a page gets the page ``None`` and,
+    when the text names the case, the name after a comma
+    (``"597 U. S. None, Smith v. Jones"``), so that each case cited in
+    the same volume gets its own key.
     """
     g = cite.groups
-    return f"{g['volume']} {g['reporter']} {g['page']}"
+    key = f"{g['volume']} {g['reporter']} {g['page']}"
+    if g["page"] is None and isinstance(cite, FullCaseCitation):
+        name = input_case_name(cite)
+        if name:
+            key += f", {name}"
+    return key
 
 
 def is_slip_key(key: str) -> bool:
     """Whether *key* is a slip opinion citation without a page."""
-    return key.endswith(SLIP_PAGE)
+    return key.endswith(SLIP_PAGE) or SLIP_NAME in key
 
 
 def display_citation(key: str) -> str:
     """*key* as shown to the model: a slip opinion's missing page is
-    ``___``, as courts write it, not ``None``."""
+    ``___``, as courts write it, not ``None``, and its case name is
+    left out."""
     if is_slip_key(key):
-        return key.removesuffix("None") + "___"
+        return key.partition(SLIP_NAME)[0].removesuffix(SLIP_PAGE) + " ___"
     return key
 
 
@@ -88,14 +104,17 @@ def input_case_name(cite: FullCaseCitation) -> str | None:
     """Extract the input case name from an eyecite FullCaseCitation.
 
     Returns ``"Plaintiff v. Defendant"`` when both are present, otherwise
-    whichever single party name is available, or None.
+    whichever single party name is available, or None. Runs of whitespace
+    become single spaces.
     """
     meta = cite.metadata
     plaintiff = getattr(meta, "plaintiff", None)
     defendant = getattr(meta, "defendant", None)
     if plaintiff and defendant:
-        return f"{plaintiff} v. {defendant}"
-    return plaintiff or defendant or None
+        name = f"{plaintiff} v. {defendant}"
+    else:
+        name = plaintiff or defendant
+    return " ".join(name.split()) if name else None
 
 
 def split_resolutions(

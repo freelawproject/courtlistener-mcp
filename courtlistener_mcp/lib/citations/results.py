@@ -17,6 +17,7 @@ from courtlistener_mcp.lib.citations.extraction import (
     count_by_type,
     count_texts,
     display_citation,
+    is_slip_key,
     split_resolutions,
 )
 from courtlistener_mcp.lib.citations.jobs import CitationJob
@@ -233,12 +234,16 @@ def verification_entry(
 ) -> dict:
     """One case citation's entry: its status, what it matched and how
     often the text references it, by type. A ``None`` result is pending.
+    A slip opinion's entry has the case name the text gives as
+    ``name_in_text``, since the API can't look it up.
 
     An AMBIGUOUS result whose candidate clusters all share one
     normalized name is auto-resolved to the most-cited cluster,
     tie-breaking on earliest ``date_filed``.
     """
     entry: dict[str, Any] = {"citation": display_citation(key)}
+    if is_slip_key(key) and input_case_name:
+        entry["name_in_text"] = input_case_name
     if result is None:
         entry["status"] = "pending"
     else:
@@ -271,7 +276,7 @@ def case_notes(cases: list[dict]) -> list[str]:
             "auto_resolved_from: several cases share this citation and "
             "name; the most-cited is shown, with the others' cluster ids."
         )
-    mismatches = sum(1 for case in cases if "name_in_text" in case)
+    mismatches = sum(1 for case in cases if "name_similarity" in case)
     if mismatches:
         notes.append(
             f"WARNING: {mismatches} citation(s) matched by reporter but "

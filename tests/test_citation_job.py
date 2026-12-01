@@ -13,7 +13,9 @@ from eyecite import get_citations, resolve_citations
 from courtlistener_mcp.lib.citations.jobs import (
     MAX_CITATIONS_PER_REQUEST,
     CitationJob,
+    unresolvable_result,
 )
+from courtlistener_mcp.lib.citations.results import verification_entry
 from courtlistener_mcp.session import InMemorySession, get_session, set_session
 from courtlistener_mcp.tools.analyze_citations import AnalyzeCitationsTool
 from courtlistener_mcp.tools.resume_citation_analysis import (
@@ -47,12 +49,24 @@ class TestFromResolutions:
         }
 
     def test_adds_up_references_from_resources_sharing_a_key(self):
+        job = job_from("597 U. S. ___ (2022). See also 597 U. S. ___ (2022).")
+        assert job.unique_citations == ["597 U. S. None"]
+        assert job.references("597 U. S. None") == {"full": 2}
+
+    def test_slip_opinions_in_one_volume_are_kept_apart_by_name(self):
         job = job_from(
-            "Smith v. Jones, 597 U. S. ___ (2022). "
-            "Doe v. Roe, 597 U. S. ___ (2022)."
+            "See Smith v. Jones, 597 U. S. ___ (2022). The court also held, "
+            "in Doe v. Roe, 597 U. S. ___ (2022), that it was so."
         )
-        [key] = job.unique_citations
-        assert job.references(key) == {"full": 2}
+        assert job.unique_citations == [
+            "597 U. S. None, Smith v. Jones",
+            "597 U. S. None, Doe v. Roe",
+        ]
+        assert job.input_case_names["597 U. S. None, Doe v. Roe"] == (
+            "Doe v. Roe"
+        )
+        assert job.pending == []
+        assert len(job.verified) == 2
 
     def test_keeps_the_input_case_name(self):
         job = job_from(TEXT)
@@ -60,10 +74,30 @@ class TestFromResolutions:
             "Brown v. Board of Education"
         )
 
+    def test_a_name_wrapped_across_lines_is_one_key(self):
+        job = job_from(
+            "The Court in Pistol Assn.,\nInc. v. Bruen, 597 U. S. ___ "
+            "(2022), said so. Later, the Court in Pistol Assn., Inc. v. "
+            "Bruen, 597 U. S. ___ (2022), said more."
+        )
+        key = "597 U. S. None, Pistol Assn., Inc. v. Bruen"
+        assert job.unique_citations == [key]
+        assert job.references(key) == {"full": 2}
+        assert job.verified[key]["error_message"] == (
+            "Slip opinion citation without page number; search for it by "
+            "name_in_text"
+        )
+
+    def test_unnamed_slip_opinion_has_no_search_hint(self):
+        job = job_from("See 586 U. S. ___ (2019).")
+        assert job.verified["586 U. S. None"]["error_message"] == (
+            "Slip opinion citation without page number"
+        )
+
     def test_slip_opinion_without_page_is_unresolvable_up_front(self):
         job = job_from("Smith v. Jones, 586 U. S. ___ (2019).")
         [key] = job.unique_citations
-        assert key.endswith(" None")
+        assert key == "586 U. S. None, Smith v. Jones"
         assert job.pending == []
         assert job.verified[key]["status"] is None
 
@@ -164,6 +198,34 @@ class TestStorage:
         job = job_from(TEXT)
         stored = json.loads(json.dumps(job.to_dict()))
         assert CitationJob.from_dict(stored) == job
+
+    def test_loads_a_job_stored_with_one_key_per_slip_volume(self):
+        key = "597 U. S. None"
+        job = CitationJob.from_dict(
+            {
+                "unique_citations": [key],
+                "resource_refs": {key: {"full": 3}},
+                "input_case_names": {key: "Smith v. Jones"},
+                "verified": {
+                    key: unresolvable_result(
+                        key, "Slip opinion citation without page number"
+                    )
+                },
+                "pending": [],
+            }
+        )
+        assert verification_entry(
+            key,
+            job.verified[key],
+            job.references(key),
+            job.input_case_names.get(key),
+        ) == {
+            "citation": "597 U. S. ___",
+            "name_in_text": "Smith v. Jones",
+            "status": "unresolvable",
+            "reason": "Slip opinion citation without page number",
+            "references": {"full": 3},
+        }
 
 
 class TestVerifyNextBatch:

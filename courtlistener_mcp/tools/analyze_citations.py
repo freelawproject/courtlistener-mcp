@@ -20,7 +20,8 @@ class AnalyzeCitationsTool(MCPTool):
     match the case found, which can mean a hallucinated or mistaken
     citation. Returns JSON whose notes explain the statuses and flags
     present. In ``counts``, ``case_citations`` are the distinct
-    ``volume reporter page`` citations and ``clusters`` the distinct
+    ``volume reporter page`` citations (a slip opinion cited without a
+    page counts once per case name) and ``clusters`` the distinct
     CourtListener cases they matched.
 
     Each call verifies up to 250 distinct case citations. If there are
@@ -93,7 +94,12 @@ class AnalyzeCitationsTool(MCPTool):
                 opinion.cluster_opinions,
             )
             notes = [note] if note else []
-            result = await analyze_text(opinion.text, client, notes=notes)
+            result = await analyze_text(
+                opinion.text,
+                client,
+                notes=notes,
+                markup=opinion.text_source != "plain_text",
+            )
             return {
                 "opinion_id": opinion.opinion_id,
                 "text_source": opinion.text_source,

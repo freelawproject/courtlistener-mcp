@@ -5,7 +5,7 @@
 **Analyze Citations**
 
 - **Source:** `courtlistener_mcp/tools/analyze_citations.py`
-- **Estimated definition size:** ~399 tokens (description ~157, input schema ~155; cl100k_base)
+- **Estimated definition size:** ~414 tokens (description ~172, input schema ~155; cl100k_base)
 - **Parameters:** 3 (0 required)
 - **Raw input schema:** [`analyze_citations.inputs.json`](./analyze_citations.inputs.json)
 
@@ -19,7 +19,8 @@ CourtListener's case law. It flags citations whose case name doesn't
 match the case found, which can mean a hallucinated or mistaken
 citation. Returns JSON whose notes explain the statuses and flags
 present. In ``counts``, ``case_citations`` are the distinct
-``volume reporter page`` citations and ``clusters`` the distinct
+``volume reporter page`` citations (a slip opinion cited without a
+page counts once per case name) and ``clusters`` the distinct
 CourtListener cases they matched.
 
 Each call verifies up to 250 distinct case citations. If there are

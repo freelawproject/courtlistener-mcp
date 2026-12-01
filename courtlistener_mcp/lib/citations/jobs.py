@@ -58,6 +58,14 @@ def unresolvable_result(key: str, error_message: str) -> dict:
     }
 
 
+def slip_reason(name: str | None) -> str:
+    """Why a slip opinion cited without a page is unresolvable."""
+    reason = "Slip opinion citation without page number"
+    if name:
+        reason += "; search for it by name_in_text"
+    return reason
+
+
 @dataclass
 class CitationJob:
     """A citation analysis: what was found and how far verification got.
@@ -89,9 +97,9 @@ class CitationJob:
         Eyecite can resolve one citation string to several resources
         (e.g. when the text gives it different case names); their
         references are added together. Slip opinion citations without a
-        page number (keys like ``"586 U. S. None"``) can't be resolved by
-        the API, so they are marked unresolvable up front instead of
-        being sent.
+        page number (keys like ``"586 U. S. None, Smith v. Jones"``) are
+        kept apart by case name, and can't be resolved by the API, so
+        they are marked unresolvable up front instead of being sent.
         """
         job = cls()
         refs: dict[str, Counter[str]] = {}
@@ -105,7 +113,7 @@ class CitationJob:
                     job.input_case_names[key] = name
                 if is_slip_key(key):
                     job.verified[key] = unresolvable_result(
-                        key, "Slip opinion citation without page number"
+                        key, slip_reason(name)
                     )
                 else:
                     job.pending.append(key)
@@ -169,7 +177,7 @@ class CitationJob:
         After processing all results, any batch citations that received
         no API result at all are marked as unresolvable and removed from
         pending. Without this sweep, citations the API doesn't recognize
-        (e.g. slip opinion cites like "586 U. S. None") would stay in
+        (e.g. slip opinion cites like "586 U. S. ___") would stay in
         pending forever, causing resume_citation_analysis to loop
         infinitely.
         """

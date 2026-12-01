@@ -10,7 +10,7 @@ arguments on the tools that take a document id.
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -823,6 +823,53 @@ class TestAnalyzeCitationsClusterId:
             "counts": {"occurrences": 0},
             "notes": ["No citations found."],
         }
+
+    def test_plain_text_opinions_are_not_cleaned(self):
+        tool = AnalyzeCitationsTool()
+        client = make_client()
+
+        async def opinions_get(document_id, fields=None):
+            return (
+                {"plain_text": "a < b and c > d"}
+                if "plain_text" in (fields or [])
+                else {}
+            )
+
+        client.opinions.get.side_effect = opinions_get
+        analyze = AsyncMock(return_value={})
+        with (
+            patch.object(
+                AnalyzeCitationsTool, "get_client", return_value=client
+            ),
+            patch(
+                "courtlistener_mcp.tools.analyze_citations.analyze_text",
+                analyze,
+            ),
+        ):
+            output = run(tool.call({"opinion_id": 10}))
+        assert output["text_source"] == "plain_text"
+        assert analyze.call_args.args[0] == "a < b and c > d"
+        assert analyze.call_args.kwargs["markup"] is False
+
+    def test_opinion_markup_is_reduced_to_its_text(self):
+        tool = AnalyzeCitationsTool()
+        client = make_client(
+            opinion_texts={
+                10: (
+                    "<p>Cite as: 597 U. S. ____ (2022)</p><p>See "
+                    "<i>New York State Rifle &amp; Pistol Assn., Inc.</i> "
+                    "v. <i>Bruen</i>, 597 U. S. ___ (2022).</p>"
+                )
+            }
+        )
+        with patch.object(
+            AnalyzeCitationsTool, "get_client", return_value=client
+        ):
+            output = run(tool.call({"opinion_id": 10}))
+        assert [case.get("name_in_text") for case in output["cases"]] == [
+            None,
+            "Pistol Assn., Inc. v. Bruen",
+        ]
 
     def test_empty_cluster_raises(self):
         tool = AnalyzeCitationsTool()
