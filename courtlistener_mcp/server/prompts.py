@@ -43,7 +43,7 @@ Opinion ids and cluster ids are separate id-spaces: a search result's
 `cluster_id` and let the tool resolve it. A decision may have several
 opinions (majority, concurrences, dissents), listed main first in
 `cluster_opinions`. Check that list before treating a case as fully read:
-a concurrence or dissent often qualifies the holding.
+a concurrence may qualify the holding, while a dissent contests it.
 
 Don't fetch PDFs directly: CourtListener's storage URLs aren't fetchable.
 
