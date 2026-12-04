@@ -5,7 +5,7 @@
 **Analyze Citations**
 
 - **Source:** `courtlistener_mcp/tools/analyze_citations.py`
-- **Estimated definition size:** ~426 tokens (description ~184, input schema ~155; cl100k_base)
+- **Estimated definition size:** ~464 tokens (description ~220, input schema ~155; cl100k_base)
 - **Parameters:** 3 (0 required)
 - **Raw input schema:** [`analyze_citations.inputs.json`](./analyze_citations.inputs.json)
 
@@ -27,6 +27,9 @@ Each call verifies up to 250 distinct case citations. If there are
 more, call resume_citation_analysis with the job_id to verify the
 rest. To list citations without verifying them, use
 extract_citations.
+
+To check a single citation, pass it as text, e.g. ``Brown v. Board
+of Education, 347 U.S. 483 (1954)``.
 
 Provide exactly one of text, opinion_id or cluster_id.
 

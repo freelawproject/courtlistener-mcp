@@ -29,6 +29,9 @@ class AnalyzeCitationsTool(MCPTool):
     rest. To list citations without verifying them, use
     extract_citations.
 
+    To check a single citation, pass it as text, e.g. ``Brown v. Board
+    of Education, 347 U.S. 483 (1954)``.
+
     Provide exactly one of text, opinion_id or cluster_id.
     """
 
