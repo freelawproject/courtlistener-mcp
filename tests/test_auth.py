@@ -1042,8 +1042,9 @@ class TestRefreshReuseGrace:
 
     CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 
-    async def replay(self, rotated_seconds_ago: float) -> bool:
-        """Replay a token rotated that long ago; True if the grant survives."""
+    async def replay(self, rotated_seconds_ago: float) -> tuple[bool, bool]:
+        """Replay a token rotated that long ago; whether the grant survives
+        and whether the upstream token was revoked."""
         proxy = _auth_provider()
         client = OAuthClientInformationFull(
             client_id=self.CLIENT_ID,
@@ -1073,18 +1074,23 @@ class TestRefreshReuseGrace:
                 rotated_at=now - rotated_seconds_ago,
             ),
         )
-        with patch.object(proxy, "_revoke_upstream", AsyncMock()):
+        with patch.object(proxy, "_revoke_upstream", AsyncMock()) as revoke:
             assert await proxy.load_refresh_token(client, old_token) is None
-        return await proxy._upstream_token_store.get(key="grant-1") is not None
+        grant = await proxy._upstream_token_store.get(key="grant-1")
+        return grant is not None, revoke.await_count > 0
 
     async def test_a_late_retry_within_the_hour_keeps_the_grant(self):
         # Past FastMCP's own 60 s, so this fails if the override isn't called.
-        assert await self.replay(rotated_seconds_ago=10 * 60)
+        kept, revoked = await self.replay(rotated_seconds_ago=10 * 60)
+        assert kept
+        assert not revoked
 
     async def test_a_replay_after_the_hour_ends_the_grant(self):
-        assert not await self.replay(
+        kept, revoked = await self.replay(
             rotated_seconds_ago=REFRESH_REUSE_GRACE_SECONDS + 60
         )
+        assert not kept
+        assert revoked
 
 
 def _auth_provider():
