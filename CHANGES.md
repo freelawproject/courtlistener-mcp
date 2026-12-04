@@ -20,6 +20,7 @@ Changes:
 - `analyze_citations` reduces an opinion's HTML or XML to its visible text before finding citations. Tags and page headers had split citations and attached the wrong case names; on Dobbs it now finds 1,128 citations instead of 916, and far fewer found citations are flagged for a case-name mismatch.
 
 Fixes:
+- Users are no longer signed out when their client sends two refreshes at once. FastMCP 4.2 ends a grant when a rotated refresh token comes back more than 60 seconds later, and the losing duplicate could do that: it still reached CourtListener and, when CourtListener was slow, got an error the client retried minutes later. A duplicate refresh now waits for the one in flight and gets the same tokens, without calling CourtListener, and so does one arriving within 60 seconds after it. A replay after that still ends the grant. The server also waits up to 55 seconds for CourtListener's token endpoint instead of 30, so a refresh CourtListener completes late no longer leaves the server holding a refresh token CourtListener has already rotated.
 - `extract_citations` and `analyze_citations` no longer fail on a citation without a volume, such as the loose-leaf `Pens. Plan Guide (CCH) P 23962R`.
 - `analyze_citations` no longer fails on XML that starts with an encoding declaration (`<?xml version="1.0" encoding="UTF-8"?>`).
 
