@@ -350,6 +350,19 @@ class TestRemoveDocketFromTag:
 
         assert result["error"].startswith("Tag 5 belongs to another user.")
 
+    async def test_another_users_tag_when_listing(self, monkeypatch):
+        async def refused(**kwargs):
+            raise _api_error(403, {"detail": "…"})
+            yield
+
+        tool, client = _remove_tool(monkeypatch)
+        client.docket_tags.list.side_effect = refused
+
+        result = await _result(tool, {"tag_id": 5, "docket_id": 123})
+
+        client.docket_tags.delete.assert_not_awaited()
+        assert result["error"].startswith("Tag 5 belongs to another user.")
+
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _remove_tool(monkeypatch, delete=_api_error(500, "boom"))
 

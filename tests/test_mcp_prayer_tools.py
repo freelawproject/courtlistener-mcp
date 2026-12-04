@@ -107,6 +107,29 @@ class TestPrayForDocument:
         client.prayers.create.assert_not_awaited()
         assert result == {"error": "No RECAP document found with id 1."}
 
+    async def test_document_gone_when_praying(self, monkeypatch):
+        tool, _ = _pray_tool(
+            monkeypatch, create=_api_error(404, {"detail": "Not found."})
+        )
+
+        result = await _result(tool, {"recap_document_id": 112})
+
+        assert result == {"error": "No RECAP document found with id 112."}
+
+    async def test_bad_document_lookup_returns_clean_message(
+        self, monkeypatch
+    ):
+        tool, client = _pray_tool(
+            monkeypatch, document=_api_error(400, {"detail": "Bad id."})
+        )
+
+        result = await _result(tool, {"recap_document_id": 112})
+
+        client.prayers.create.assert_not_awaited()
+        assert result["error"].startswith(
+            "Could not pray for RECAP document 112:"
+        )
+
     async def test_duplicate_returns_already_praying(self, monkeypatch):
         detail = {
             "non_field_errors": [
