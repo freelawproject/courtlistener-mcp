@@ -81,7 +81,10 @@ async def run_fake_tool(
         annotations: ToolAnnotations = ToolAnnotations(title="Fake")
 
         def get_input_schema(self) -> dict:
-            return {"type": "object", "properties": dict.fromkeys(arguments, {})}
+            return {
+                "type": "object",
+                "properties": dict.fromkeys(arguments, {}),
+            }
 
         async def call(self, arguments):
             if isinstance(result, BaseException):
