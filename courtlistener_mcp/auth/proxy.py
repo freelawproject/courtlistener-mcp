@@ -51,6 +51,9 @@ logger = logging.getLogger(__name__)
 # server. Clients still holding one are recognised on first use.
 LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
 
+# One access token's lifetime, in place of FastMCP's 60 seconds.
+REFRESH_REUSE_GRACE_SECONDS = 60 * 60
+
 
 class CourtListenerOAuthProxy(OAuthProxy):
     """Authorization server for MCP clients that brokers CourtListener
@@ -96,6 +99,19 @@ class CourtListenerOAuthProxy(OAuthProxy):
         return access.model_copy(
             update={"client_id": str(client_id or UNKNOWN_CLIENT_ID)}
         )
+
+    async def _end_grant_on_refresh_reuse(
+        self, client: OAuthClientInformationFull, token_hash: str
+    ) -> None:
+        """Only reject a rotated refresh token that comes back within
+        ``REFRESH_REUSE_GRACE_SECONDS``; after that, end its grant."""
+        rotated = await self._rotated_refresh_store.get(key=token_hash)
+        if (
+            rotated is not None
+            and time.time() - rotated.rotated_at <= REFRESH_REUSE_GRACE_SECONDS
+        ):
+            return
+        await super()._end_grant_on_refresh_reuse(client, token_hash)
 
     def get_middleware(self) -> list:
         return [

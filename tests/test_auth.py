@@ -6,15 +6,24 @@ the cached verifiers, and the server's auth wiring.
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from courtlistener.settings import get_api_base_url
+from fastmcp.server.auth.oauth_proxy.models import (
+    RotatedRefreshToken,
+    UpstreamTokenSet,
+    _hash_token,
+)
 from key_value.aio.stores.memory import MemoryStore
+from mcp.shared.auth import OAuthClientInformationFull
+from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from courtlistener_mcp.auth.proxy import (
+    REFRESH_REUSE_GRACE_SECONDS,
     CourtListenerAuthBackend,
     CourtListenerOAuthProxy,
 )
@@ -1025,6 +1034,57 @@ class TestCourtListenerOAuthProxy:
 
     def test_an_unknown_non_legacy_client_stays_unknown(self):
         assert run(_auth_provider().get_client("not-a-legacy-id")) is None
+
+
+class TestRefreshReuseGrace:
+    """A rotated refresh token presented again within an hour is only
+    rejected; after that, FastMCP's reuse rule ends the grant."""
+
+    CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+
+    async def replay(self, rotated_seconds_ago: float) -> bool:
+        """Replay a token rotated that long ago; True if the grant survives."""
+        proxy = _auth_provider()
+        client = OAuthClientInformationFull(
+            client_id=self.CLIENT_ID,
+            redirect_uris=[AnyUrl("https://claude.ai/api/mcp/auth_callback")],
+        )
+        old_token = "rotated-refresh-token"
+        now = time.time()
+        await proxy._upstream_token_store.put(
+            key="grant-1",
+            value=UpstreamTokenSet(
+                upstream_token_id="grant-1",
+                access_token="cl-access",
+                refresh_token="cl-refresh",
+                refresh_token_expires_at=None,
+                expires_at=now + 3600,
+                token_type="Bearer",
+                scope="openid api",
+                client_id=self.CLIENT_ID,
+                created_at=now - 7200,
+            ),
+        )
+        await proxy._rotated_refresh_store.put(
+            key=_hash_token(old_token),
+            value=RotatedRefreshToken(
+                client_id=self.CLIENT_ID,
+                upstream_token_id="grant-1",
+                rotated_at=now - rotated_seconds_ago,
+            ),
+        )
+        with patch.object(proxy, "_revoke_upstream", AsyncMock()):
+            assert await proxy.load_refresh_token(client, old_token) is None
+        return await proxy._upstream_token_store.get(key="grant-1") is not None
+
+    async def test_a_late_retry_within_the_hour_keeps_the_grant(self):
+        # Past FastMCP's own 60 s, so this fails if the override isn't called.
+        assert await self.replay(rotated_seconds_ago=10 * 60)
+
+    async def test_a_replay_after_the_hour_ends_the_grant(self):
+        assert not await self.replay(
+            rotated_seconds_ago=REFRESH_REUSE_GRACE_SECONDS + 60
+        )
 
 
 def _auth_provider():
