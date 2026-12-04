@@ -68,15 +68,16 @@ it returns a `job_id` and marks the rest `pending`.
 ## Step 4: Read every status
 
 The result is JSON. Read its `notes` first: they explain the statuses present,
-warn about name mismatches and say what to do next. Then read the `status` of
+point out name mismatches and say what to do next. Then read the `status` of
 every entry in `cases`; never summarize a result as "all good" without doing
 so. See [citation-statuses.md](references/citation-statuses.md) for what each
 status means and what to do next. The short version:
 
 - `found` without `name_in_text`: the citation resolves to a real case.
 - `found` with `name_in_text`: the reporter citation is real but the name in
-  the text is different from the case's `case_name`. This is the classic sign
-  of a fabricated or mixed-up citation. Always flag it.
+  the text is different from the case's `case_name`. Often the citation is
+  wrong or mixed up, but CourtListener's name can also be the one that's off.
+  Always flag it, with both names.
 - `not_found`: CourtListener has no case at that citation. It may be wrong, or
   it may be a source CourtListener doesn't hold. Follow up before calling it
   fake.
