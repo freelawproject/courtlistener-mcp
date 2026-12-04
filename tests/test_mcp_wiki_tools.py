@@ -4,7 +4,6 @@ import sys
 from unittest.mock import AsyncMock
 
 import pytest
-from fastmcp.server.auth.auth import AccessToken
 
 from courtlistener_mcp.exceptions import (
     ToolArgumentValidationError,
@@ -19,6 +18,7 @@ from courtlistener_mcp.tools import MCP_TOOLS
 from courtlistener_mcp.tools.wiki_list_pages import WikiListPagesTool
 from courtlistener_mcp.tools.wiki_read_page import WikiReadPageTool
 from courtlistener_mcp.tools.wiki_search import WikiSearchTool
+from tests.helpers import access_token
 
 FULL_SCOPES = ["openid", "api", "wiki", "profile", "email"]
 SUMMARY = {"path": "eng/deploys", "title": "Deploys", "description": "…"}
@@ -48,18 +48,12 @@ CALLS = [
 ]
 
 
-def access_token(scopes=FULL_SCOPES, kind=TokenKind.OAUTH):
-    return AccessToken(
-        token="t", client_id="c", scopes=scopes, claims={"token_kind": kind}
-    )
-
-
 @pytest.fixture
 def sign_in(monkeypatch):
     def use(token):
         monkeypatch.setattr(wiki_tool, "get_access_token", lambda: token)
 
-    use(access_token())
+    use(access_token(scopes=FULL_SCOPES))
     return use
 
 
@@ -78,7 +72,6 @@ def test_the_middleware_guards_every_wiki_tool():
     assert set(MCP_TOOLS) >= WIKI_TOOL_NAMES
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
 async def test_each_tool_asks_the_wiki_for_the_right_thing(
     monkeypatch, sign_in, tool, arguments, call, answer
@@ -88,7 +81,6 @@ async def test_each_tool_asks_the_wiki_for_the_right_thing(
     wiki_get.assert_awaited_once_with(*call[0], **call[1])
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
 async def test_each_page_comes_back_with_its_url(
     monkeypatch, sign_in, tool, arguments, call, answer
@@ -99,7 +91,6 @@ async def test_each_page_comes_back_with_its_url(
     assert [page["url"] for page in pages] == [PAGE_URL]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tool, arguments, call",
     [
@@ -126,7 +117,6 @@ def test_the_listing_tools_take_a_positive_page(tool):
     assert tool.parameters["properties"]["page"]["minimum"] == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "value, requested",
     [
@@ -162,7 +152,6 @@ async def test_read_page_accepts_a_path_or_a_page_url(
     wiki_get.assert_awaited_once_with(requested)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "arguments, params",
     [
@@ -180,7 +169,6 @@ async def test_read_page_asks_for_the_source_only_when_raw(
     wiki_get.assert_awaited_once_with("pages/eng/deploys", **params)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "value",
     [
@@ -204,7 +192,6 @@ async def test_read_page_rejects_what_is_not_a_page(
     wiki_get.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
 @pytest.mark.parametrize(
     "scopes",
@@ -217,7 +204,7 @@ async def test_read_page_rejects_what_is_not_a_page(
 async def test_a_sign_in_without_the_wiki_scopes_is_told_to_reconnect(
     monkeypatch, sign_in, tool, arguments, call, answer, scopes
 ):
-    sign_in(access_token(scopes))
+    sign_in(access_token(scopes=scopes))
     wiki_get = patch_wiki_get(monkeypatch, tool, answer)
     assert await tool.call(arguments) == {"error": MISSING_WIKI_SCOPES_MESSAGE}
     wiki_get.assert_not_awaited()
@@ -229,11 +216,8 @@ def test_the_reconnect_message_just_says_to_reconnect():
         assert scope not in MISSING_WIKI_SCOPES_MESSAGE
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
-@pytest.mark.parametrize(
-    "token", [None, access_token(["api"], kind=TokenKind.API)]
-)
+@pytest.mark.parametrize("token", [None, access_token(TokenKind.API)])
 async def test_api_token_and_stdio_sessions_read_as_the_public(
     monkeypatch, sign_in, tool, arguments, call, answer, token
 ):
@@ -245,7 +229,6 @@ async def test_api_token_and_stdio_sessions_read_as_the_public(
     wiki_get.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_missing_page_points_at_searching_the_directory(
     monkeypatch, sign_in
 ):
@@ -259,7 +242,6 @@ async def test_a_missing_page_points_at_searching_the_directory(
     assert exc.value.status == "404"
 
 
-@pytest.mark.asyncio
 async def test_other_wiki_errors_pass_through(monkeypatch, sign_in):
     tool = WikiReadPageTool()
     error = WikiAPIError("The wiki returned HTTP 500.", "500")
@@ -269,7 +251,6 @@ async def test_other_wiki_errors_pass_through(monkeypatch, sign_in):
     assert exc.value is error
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tool, arguments, key",
     [
@@ -293,7 +274,6 @@ async def test_a_page_past_the_end_comes_back_empty(
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
 async def test_text_comes_back_with_plain_newlines(
     monkeypatch, sign_in, tool, arguments, call, answer

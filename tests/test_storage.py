@@ -14,8 +14,6 @@ from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 import courtlistener_mcp.auth.store as storage_mod
 from courtlistener_mcp.settings import settings
 
-pytestmark = pytest.mark.asyncio
-
 
 def _build(**overrides):
     overrides = {"pghost": None, "redis_url": None, **overrides}

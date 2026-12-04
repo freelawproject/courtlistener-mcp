@@ -10,80 +10,53 @@ Upstream 5xx always reports.
 
 import json
 import sys
-from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from courtlistener.exceptions import CourtListenerAPIError
+from courtlistener.exceptions import InvalidFieldsError
+from courtlistener.models.generated.endpoints.opinion_search import (
+    OpinionSearchEndpoint,
+)
 from fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from pydantic import ValidationError
 
 from courtlistener_mcp.exceptions import (
     SentryExemptToolError,
+    SessionDataNotFoundError,
+    ToolArgumentValidationError,
     UnauthorizedToolError,
     UpstreamCourtListenerError,
     WikiAPIError,
     WikiToolError,
     before_send,
 )
-from courtlistener_mcp.tools.base import MCPTool
-
-
-def _api_error(status_code: int, detail) -> CourtListenerAPIError:
-    response = MagicMock(spec=httpx.Response)
-    response.status_code = status_code
-    return CourtListenerAPIError(status_code, detail, response)
-
-
-async def _run_tool_raising(
-    exc, suggests_usage=True, messages=None, arguments=None
-):
-    class FakeTool(MCPTool):
-        name: str = "fake_tool"
-        annotations: ToolAnnotations = ToolAnnotations(title="Fake")
-        suggest_usage_on_rate_limit: ClassVar[bool] = suggests_usage
-        client_error_messages: ClassVar[dict[int, str]] = messages or {}
-
-        def get_input_schema(self) -> dict:
-            return {"type": "object", "properties": {"id": {}}}
-
-        async def call(self, arguments):
-            raise exc
-
-    return await FakeTool().run(arguments or {})
+from courtlistener_mcp.tools import MCP_TOOLS
+from tests.helpers import access_token, api_error, run_fake_tool
 
 
 class TestRunErrorClassification:
-    @pytest.mark.asyncio
-    async def test_429_raises_sentry_exempt_error(self, monkeypatch):
-        error = _api_error(
+    async def test_429_raises_sentry_exempt_error(self):
+        error = api_error(
             429, {"detail": "Request was throttled. Rate limit exceeded."}
         )
         with pytest.raises(SentryExemptToolError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert "Rate limit exceeded" in str(excinfo.value)
         assert "Call `get_api_usage`" in str(excinfo.value)
         assert "donate.free.law" in str(excinfo.value)
 
-    @pytest.mark.asyncio
-    async def test_429_from_usage_tool_does_not_point_at_itself(
-        self, monkeypatch
-    ):
-        error = _api_error(429, {"detail": "Request was throttled."})
+    async def test_429_from_usage_tool_does_not_point_at_itself(self):
+        error = api_error(429, {"detail": "Request was throttled."})
         with pytest.raises(SentryExemptToolError) as excinfo:
-            await _run_tool_raising(error, suggests_usage=False)
+            await run_fake_tool(error, suggest_usage_on_rate_limit=False)
         assert "get_api_usage" not in str(excinfo.value)
         assert "donate.free.law" in str(excinfo.value)
 
     def _fake_access_token(self, monkeypatch, cached, token_kind="oauth"):
-        token = MagicMock()
-        token.token = "tok"
-        token.claims = {
-            "user_hash": "uh",
-            "token_kind": token_kind,
-            "cached": cached,
-        }
+        token = access_token(
+            token_kind, token="tok", user_hash="uh", cached=cached
+        )
         monkeypatch.setattr(
             "courtlistener_mcp.tools.base.get_access_token",
             lambda: token,
@@ -96,18 +69,16 @@ class TestRunErrorClassification:
         )
         return session
 
-    @pytest.mark.asyncio
     async def test_401_on_cached_token_is_exempt(self, monkeypatch):
         """Cache-verified token rejected by CL = routine mid-session
         expiry/rotation: cache busted, error exempt from Sentry."""
         session = self._fake_access_token(monkeypatch, cached=True)
-        error = _api_error(401, {"detail": "Invalid token."})
+        error = api_error(401, {"detail": "Invalid token."})
         with pytest.raises(SentryExemptToolError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert "retry to re-authenticate" in str(excinfo.value)
         session.invalidate_token.assert_awaited_once_with("tok", "oauth")
 
-    @pytest.mark.asyncio
     async def test_401_on_cached_api_token_invalidates_its_own_kind(
         self, monkeypatch
     ):
@@ -119,97 +90,84 @@ class TestRunErrorClassification:
         session = self._fake_access_token(
             monkeypatch, cached=True, token_kind="api_token"
         )
-        error = _api_error(401, {"detail": "Invalid token."})
+        error = api_error(401, {"detail": "Invalid token."})
         with pytest.raises(SentryExemptToolError):
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         session.invalidate_token.assert_awaited_once_with("tok", "api_token")
 
-    @pytest.mark.asyncio
     async def test_401_on_freshly_verified_token_reports(self, monkeypatch):
         """Fresh introspection said valid, CL said invalid: AS/API disagree.
         This is the outage signature and must keep reporting."""
         self._fake_access_token(monkeypatch, cached=False)
-        error = _api_error(401, {"detail": "Invalid token."})
+        error = api_error(401, {"detail": "Invalid token."})
         with pytest.raises(UnauthorizedToolError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert excinfo.value.tool_name == "fake_tool"
 
-    @pytest.mark.asyncio
-    async def test_401_without_token_context_reports(self, monkeypatch):
+    async def test_401_without_token_context_reports(self):
         """No access token in context (can't tell cached from fresh):
         report, conservatively."""
-        error = _api_error(401, {"detail": "Invalid token."})
+        error = api_error(401, {"detail": "Invalid token."})
         with pytest.raises(UnauthorizedToolError):
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
 
-    @pytest.mark.asyncio
-    async def test_upstream_500_raises_typed_error(self, monkeypatch):
-        error = _api_error(500, {"detail": "Internal Server Error."})
+    async def test_upstream_500_raises_typed_error(self):
+        error = api_error(500, {"detail": "Internal Server Error."})
         with pytest.raises(UpstreamCourtListenerError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert excinfo.value.tool_name == "fake_tool"
         assert excinfo.value.status == "500"
 
-    @pytest.mark.asyncio
-    async def test_transport_failure_raises_typed_error(self, monkeypatch):
+    async def test_transport_failure_raises_typed_error(self):
         error = httpx.ConnectError("[Errno 104] Connection reset by peer")
         with pytest.raises(UpstreamCourtListenerError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert excinfo.value.status == "connection"
 
-    @pytest.mark.asyncio
-    async def test_wiki_error_raises_typed_error(self, monkeypatch):
+    async def test_wiki_error_raises_typed_error(self):
         error = WikiAPIError("The wiki has no page you can read.", "404")
         with pytest.raises(WikiToolError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert str(excinfo.value) == str(error)
         assert excinfo.value.tool_name == "fake_tool"
         assert excinfo.value.status == "404"
 
-    @pytest.mark.asyncio
-    async def test_invalid_fields_maps_to_argument_validation(
-        self, monkeypatch
-    ):
+    async def test_invalid_fields_maps_to_argument_validation(self):
         """The library's fields check is argument validation the input
         schema can't express; ``MCPTool.run`` reclassifies it so it
         lands in the tool-argument Sentry issue."""
-        from courtlistener.exceptions import InvalidFieldsError
-
-        from courtlistener_mcp.exceptions import ToolArgumentValidationError
-
         error = InvalidFieldsError("Invalid fields: ['case_nam'].")
         with pytest.raises(ToolArgumentValidationError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert excinfo.value.tool_name == "fake_tool"
         assert excinfo.value.argument_names == ["fields"]
         assert excinfo.value.error_kind == "invalid_fields"
         assert "case_nam" in str(excinfo.value)
 
-    @pytest.mark.asyncio
-    async def test_4xx_stays_plain_tool_error(self, monkeypatch):
-        error = _api_error(404, {"detail": "Not found."})
+    async def test_4xx_stays_plain_tool_error(self):
+        error = api_error(404, {"detail": "Not found."})
         with pytest.raises(ToolError) as excinfo:
-            await _run_tool_raising(error)
+            await run_fake_tool(error)
         assert not isinstance(excinfo.value, UpstreamCourtListenerError)
         assert not isinstance(excinfo.value, SentryExemptToolError)
 
-    @pytest.mark.asyncio
     async def test_4xx_with_a_message_returns_an_error_result(self):
-        error = _api_error(400, {"name": ["Enter a valid slug."]})
-        result = await _run_tool_raising(
+        error = api_error(400, {"name": ["Enter a valid slug."]})
+        result = await run_fake_tool(
             error,
-            messages={400: "Could not change {id}: {detail}"},
             arguments={"id": 5},
+            client_error_messages={400: "Could not change {id}: {detail}"},
         )
         assert json.loads(result.content[0].text) == {
             "error": "Could not change 5: {'name': ['Enter a valid slug.']}"
         }
 
-    @pytest.mark.asyncio
     async def test_4xx_without_a_message_still_raises(self):
-        error = _api_error(404, {"detail": "Not found."})
+        error = api_error(404, {"detail": "Not found."})
         with pytest.raises(ToolError, match="CourtListener API error"):
-            await _run_tool_raising(error, messages={400: "Bad: {detail}"})
+            await run_fake_tool(
+                error, client_error_messages={400: "Bad: {detail}"}
+            )
 
 
 class TestBeforeSend:
@@ -283,11 +241,6 @@ class TestValidationErrorFingerprint:
     """
 
     def _validation_error(self, **kwargs):
-        from courtlistener.models.generated.endpoints.opinion_search import (
-            OpinionSearchEndpoint,
-        )
-        from pydantic import ValidationError
-
         try:
             OpinionSearchEndpoint(type="o", **kwargs)
         except ValidationError as exc:
@@ -295,8 +248,6 @@ class TestValidationErrorFingerprint:
         raise AssertionError("expected ValidationError")
 
     def test_before_send_sets_fingerprint_and_tags(self):
-        from courtlistener_mcp.exceptions import before_send
-
         exc = self._validation_error(court="njsupct")
         event = {}
         result = before_send(event, {"exc_info": (type(exc), exc, None)})
@@ -317,8 +268,6 @@ class TestValidationErrorFingerprint:
         assert event["tags"]["error_kind"] == "extra_forbidden,value_error"
 
     def test_multiple_fields_join_in_field_tag(self):
-        from courtlistener_mcp.exceptions import before_send
-
         exc = self._validation_error(
             court="njsupct", order_by="relevance desc"
         )
@@ -327,8 +276,6 @@ class TestValidationErrorFingerprint:
         assert event["tags"]["field"] == "court,order_by"
 
     def test_existing_tags_are_preserved(self):
-        from courtlistener_mcp.exceptions import before_send
-
         exc = self._validation_error(court="njsupct")
         event = {"tags": {"release": "1.0"}}
         before_send(event, {"exc_info": (type(exc), exc, None)})
@@ -336,8 +283,6 @@ class TestValidationErrorFingerprint:
         assert event["tags"]["model"] == "OpinionSearchEndpoint"
 
     def test_before_send_leaves_other_errors_alone(self):
-        from courtlistener_mcp.exceptions import before_send
-
         event = {}
         err = RuntimeError("boom")
         result = before_send(event, {"exc_info": (RuntimeError, err, None)})
@@ -352,9 +297,6 @@ class TestToolArgumentFingerprint:
     """
 
     def _error_for(self, tool, arguments):
-        from courtlistener_mcp.exceptions import ToolArgumentValidationError
-        from courtlistener_mcp.tools import MCP_TOOLS
-
         with pytest.raises(ToolArgumentValidationError) as exc_info:
             MCP_TOOLS[tool].validate_arguments(arguments)
         return exc_info.value
@@ -379,8 +321,6 @@ class TestToolArgumentFingerprint:
         assert exc.argument_names == ["fields"]
 
     def test_before_send_sets_fingerprint_and_tags(self):
-        from courtlistener_mcp.exceptions import before_send
-
         exc = self._error_for("search", {"type": "o", "query": {}})
         event = {}
         result = before_send(event, {"exc_info": (type(exc), exc, None)})
@@ -469,8 +409,6 @@ class TestToolArgumentFingerprint:
         assert event["tags"]["error_kind"] == "required"
 
     def test_multiple_arguments_join_in_field_tag(self):
-        from courtlistener_mcp.exceptions import before_send
-
         exc = self._error_for("get_more_results", {"query": {}})
         event = {}
         before_send(event, {"exc_info": (type(exc), exc, None)})
@@ -510,8 +448,6 @@ class TestSessionDataFingerprint:
     """
 
     def test_before_send_sets_fingerprint_and_tags(self):
-        from courtlistener_mcp.exceptions import SessionDataNotFoundError
-
         exc = SessionDataNotFoundError(
             "Query ID 'abc123' not found.",
             tool_name="get_more_results",
@@ -527,8 +463,6 @@ class TestSessionDataFingerprint:
         }
 
     def test_query_and_job_ids_share_a_fingerprint(self):
-        from courtlistener_mcp.exceptions import SessionDataNotFoundError
-
         def fingerprint(tool, argument_name):
             exc = SessionDataNotFoundError(
                 "not found", tool_name=tool, argument_name=argument_name
