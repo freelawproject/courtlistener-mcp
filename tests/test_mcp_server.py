@@ -21,6 +21,7 @@ from mcp.types import ToolAnnotations
 import courtlistener_mcp.auth.store as storage_mod
 import courtlistener_mcp.server.main as server_mod
 from courtlistener_mcp.server.main import create_mcp_server
+from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import (
     InMemorySession,
     RedisSession,
@@ -366,3 +367,8 @@ async def test_lone_surrogates_are_escaped():
         '{"text":"a\\ud800b","name":"M\\u00fcller","date":"1908-02-24"}'
     )
     text.encode("utf-8")
+
+
+def test_instructions_fit_within_client_limits():
+    # Claude Code truncates server instructions at 4,096 characters.
+    assert len(GLOBAL_INSTRUCTIONS) <= 4000

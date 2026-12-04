@@ -4,113 +4,59 @@ when a client connects."""
 GLOBAL_INSTRUCTIONS = """\
 CourtListener MCP server: access to the CourtListener legal research API.
 
-# Data available
+# Data
+`search` covers RECAP (federal dockets, filings, parties and attorneys from
+PACER), opinions (case law), judges and oral arguments. For more detail on
+an object (dockets, clusters, opinions, parties, courts, judges' financial
+disclosures and more), check its endpoint's schema with
+`get_endpoint_schema`, then fetch it with `call_endpoint` or
+`get_endpoint_item`.
 
-The `search` tool covers four primary collections:
-- RECAP (federal court cases/dockets, filings, parties, and attorneys from PACER)
-- Opinions (case law / court decisions)
-- Judges (their financial disclosures are not searchable, but are available via the regular API)
-- Oral arguments (audio recordings and transcripts of appellate arguments)
+# Search
+For opinions, keyword search (the default) suits known phrases, names and
+citations; semantic search (`semantic=true`, `type=o`) matches meaning. For
+open-ended research, start with one plain-language semantic query, then
+narrow with keywords.
 
-For richer detail on individual objects (opinions, dockets, parties, clusters,
-courts, etc.) use `get_endpoint_schema` to discover the available REST
-endpoint schemas, then `call_endpoint` to fetch from them. These endpoints expose
-fields and relationships that the search index does not.
+# Request only the fields you need
+Responses can be very large. `search` and `get_endpoint_item` take `fields`
+as a top-level argument; `call_endpoint` takes it inside `query`, like every
+other endpoint parameter, e.g.
+`{"endpoint_id": "dockets", "query": {"court": "scotus", "fields": ["id", "case_name"]}}`.
 
-# Keyword vs. semantic search
+Field names differ: search returns camelCase (`caseName`, `dateFiled`,
+`citation`), the API snake_case (`case_name`, `date_filed`, `citations`).
+Check an endpoint's schema rather than copying names from search results.
+Case metadata (`case_name`, `date_filed`, `citations`, `judges`) is on
+`clusters`; an opinion holds one opinion's text and author, and links to its
+cluster by `cluster_id`.
 
-For opinions, `search` supports two modes. Keyword search (the default)
-matches the terms in `q` and suits known phrases, names, and citations.
-Semantic search (`semantic=true`, `type=o` only) matches meaning, so it
-finds cases that discuss a concept in different words. For open-ended
-research questions, start with one semantic query in plain language
-rather than many keyword variations, then use keyword search to narrow.
+# Reading documents
+Read opinion and RECAP text with `read_document` and `search_document`, not
+by requesting text fields from the endpoints. When fetching opinion or RECAP
+records with `call_endpoint` or `get_endpoint_item`, leave out the text
+fields (`html_with_citations`, `plain_text`, `html` and the like); they can
+be enormous.
 
-# Use the `fields` argument
+Opinion ids and cluster ids are separate id-spaces: a search result's
+`cluster_id` is not an opinion id. Pass its `opinion_id`, or pass
+`cluster_id` and let the tool resolve it. A decision may have several
+opinions (majority, concurrences, dissents), listed main first in
+`cluster_opinions`. Check that list before treating a case as fully read:
+a concurrence or dissent often qualifies the holding.
 
-CourtListener responses can be very large; restricting the fields returned
-aggressively reduces token usage and latency. Default to requesting only the
-fields you actually need.
+Don't fetch PDFs directly: CourtListener's storage URLs aren't fetchable.
 
-Where `fields` goes depends on the tool:
-- `search` and `get_endpoint_item` take `fields` as a top-level argument.
-- `call_endpoint` takes it inside `query`, along with every other endpoint
-  parameter — it has no top-level `fields` argument. For example:
-  `{"endpoint_id": "dockets", "query": {"court": "scotus", "fields": ["id", "case_name"]}}`
-
-The difference is not arbitrary. The non-search endpoints support `fields`
-natively, so it belongs in `query` with their other parameters and
-CourtListener does the filtering. Search does not support it, so the `search`
-tool accepts `fields` itself and filters after the fact.
-
-# Field names differ between search and the API
-
-Field names in `search` results are not the API field names used by
-`call_endpoint` and `get_endpoint_item`. Search returns camelCase names like
-`caseName`, `dateFiled`, and `citation`; the corresponding API fields are
-`case_name`, `date_filed`, and `citations` (note the plural). Don't copy a
-name out of a search result and use it as an API field — check the endpoint's
-schema with `get_endpoint_schema`.
-
-Case metadata and opinion text also live on different endpoints. The
-`opinions` endpoint holds a single opinion's text and authorship
-(`plain_text`, `html_with_citations`, `author`, `type`). The case-level
-metadata belongs to the cluster: `case_name`, `date_filed`, `citations`, and
-`judges` are fields on `clusters`, not on `opinions`. An opinion record links
-to its cluster via `cluster_id`.
-
-# Reading document text
-
-To read the text of an opinion or RECAP document, use the dedicated
-`read_document` and `search_document` tools rather than fetching raw text
-fields from the endpoints directly. These tools cache documents across users,
-support paginated reading by character chunk, and let you grep for snippets
-without loading the whole document. For opinions, they use the
-`html_with_citations` field (the most reliable text source, with inline
-citation markup), falling back to the opinion's other text fields when it
-is empty; for RECAP documents, they use `plain_text`. The `text_source` in
-their responses names the field the text came from.
-
-Opinion ids and cluster ids are separate id-spaces. A search result's
-`cluster_id` is NOT an opinion id — pass the result's top-level `opinion_id`
-to these tools, or pass `cluster_id` and they will resolve the cluster's
-opinion(s) for you.
-
-A decision may consist of several opinions (majority, concurrences,
-dissents). Opinion search results and the `cluster_id` mode of the document
-tools list them all in `cluster_opinions`, main opinion first, with each
-one's `type` and author where known. Check that list before treating a case
-as fully read: the holding is in the main opinion, but its scope is often
-qualified by a concurrence or contested by a dissent.
-
-When fetching opinion or RECAP document records via `call_endpoint` or
-`get_endpoint_item`, exclude text fields (`html_with_citations`, `plain_text`,
-`html`, `html_lawbox`, etc.) from the fields you request — they can be
-enormous and are better accessed through `read_document`.
-
-Avoid trying to fetch PDFs directly, as the courtlistener storages urls are not
-fetchable for AI agents.
+# Links
+Docket and opinion URLs need a segment after the id or they 404. Without a
+case-name slug, repeat the resource name:
+https://www.courtlistener.com/docket/{docket_id}/docket/
+https://www.courtlistener.com/opinion/{cluster_id}/opinion/
+Opinion URLs take the cluster id, not an opinion id.
 
 # Tags
-
-Tags are CourtListener users' own labels for dockets: a user makes a tag and
-adds dockets to it, building a custom collection such as the cases they're
-following on a topic. They are not court or PACER data and say nothing official
-about a case. Tags are private unless their owner publishes them, so the `tags`
-and `docket-tags` endpoints also show other users' published tags. Use the tag
-tools when the user wants to keep or organize their own collection of dockets.
-
-# Linking to dockets and opinions
-
-Docket and opinion URLs on courtlistener.com require *something* after the
-ID (normally a case-name slug). Without it, the link 404s. When you don't
-have a slug, repeat the resource name as the trailing segment:
-
-    https://www.courtlistener.com/docket/{docket_id}/docket/
-    https://www.courtlistener.com/opinion/{cluster_id}/opinion/
-
-Note that opinion URLs take the *cluster* id, not an opinion id.
-
-This is the safest format — it always resolves correctly even though it
-looks redundant.
+Tags are users' own labels for collections of dockets, not court or PACER
+data. Tags are private unless published, so the `tags` and `docket-tags`
+endpoints also show other users' published tags. Use the tag tools when the
+user wants to keep or organize their own collection of dockets.
 """
