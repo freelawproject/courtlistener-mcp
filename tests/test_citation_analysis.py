@@ -713,6 +713,16 @@ class TestMarkup:
         )
         assert [c.matched_text() for c in cites] == ["410 U. S. 113"]
 
+    def test_xml_with_an_encoding_declaration(self):
+        cites, _ = asyncio.run(
+            find_citations(
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                "<opinion><p>See 410 U. S. 113.</p></opinion>",
+                markup=True,
+            )
+        )
+        assert [c.matched_text() for c in cites] == ["410 U. S. 113"]
+
     def test_raw_markup_loses_the_name(self):
         _, resolutions = asyncio.run(find_citations(OPINION_HTML))
         job = CitationJob.from_resolutions(resolutions)
