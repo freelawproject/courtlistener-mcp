@@ -13,6 +13,7 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
+from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
 from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
 from mcp.server.auth.middleware.bearer_auth import (
     AuthenticatedUser,
@@ -37,6 +38,7 @@ from courtlistener_mcp.auth.verifiers import (
     ApiTokenVerifier,
     OAuthTokenVerifier,
 )
+from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.metrics import (
     auth_rejections_total,
     oauth_registrations_total,
@@ -62,6 +64,13 @@ class CourtListenerOAuthProxy(OAuthProxy):
             require_authorization_consent="external",
             **kwargs,
         )
+
+    def _create_upstream_oauth_client(self) -> AsyncOAuth2Client:
+        """FastMCP's client for code exchange and refresh at CourtListener,
+        sending the server's ``User-Agent``."""
+        client = super()._create_upstream_oauth_client()
+        client._client.headers.update(user_agent_header())
+        return client
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Tokens this server issued, plus, until CourtListener stops issuing

@@ -7,14 +7,15 @@ import httpx
 from fastmcp.server.dependencies import get_access_token
 
 from courtlistener_mcp.exceptions import WikiAPIError
+from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.settings import WIKI_SCOPES, settings
 from courtlistener_mcp.tokens import TokenKind
 
 
 async def wiki_get(path: str, **params: Any) -> dict:
     """GET *path* from the Free Law Project wiki's API as the current user."""
-    headers = {}
     token = get_access_token()
+    headers = user_agent_header(stdio=token is None)
     if token is not None and token.claims.get("token_kind") != TokenKind.API:
         headers["Authorization"] = f"Bearer {token.token}"
     try:

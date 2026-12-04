@@ -10,6 +10,7 @@ import httpx
 from courtlistener.settings import get_api_base_url
 from fastmcp.server.auth.auth import AccessToken, TokenVerifier
 
+from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.session import get_session, hmac_hex
 from courtlistener_mcp.settings import (
     VERIFICATION_TIMEOUT_SECONDS,
@@ -93,7 +94,8 @@ class OAuthTokenVerifier(CachedTokenVerifier):
             return None
         try:
             async with httpx.AsyncClient(
-                timeout=VERIFICATION_TIMEOUT_SECONDS
+                timeout=VERIFICATION_TIMEOUT_SECONDS,
+                headers=user_agent_header(),
             ) as http:
                 resp = await http.post(
                     settings.oauth_introspection_url,
@@ -139,7 +141,8 @@ class ApiTokenVerifier(CachedTokenVerifier):
         """Try *token* against the CourtListener API root."""
         try:
             async with httpx.AsyncClient(
-                timeout=VERIFICATION_TIMEOUT_SECONDS
+                timeout=VERIFICATION_TIMEOUT_SECONDS,
+                headers=user_agent_header(),
             ) as http:
                 resp = await http.get(
                     f"{get_api_base_url()}/",

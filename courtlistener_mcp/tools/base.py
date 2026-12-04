@@ -31,6 +31,7 @@ from courtlistener_mcp.exceptions import (
     WikiToolError,
 )
 from courtlistener_mcp.lib.opinions import resolve_cluster_opinions
+from courtlistener_mcp.lib.user_agent import mcp_user_agent
 from courtlistener_mcp.lib.wiki import (
     MISSING_WIKI_SCOPES_MESSAGE,
     missing_wiki_scopes,
@@ -186,10 +187,15 @@ class MCPTool(Tool):
         """
         access_token = get_access_token()
         if access_token is not None:
+            user_agent = mcp_user_agent()
             if access_token.claims.get("token_kind") == TokenKind.API:
-                return AsyncCourtListener(api_token=access_token.token)
-            return AsyncCourtListener(access_token=access_token.token)
-        return AsyncCourtListener()
+                return AsyncCourtListener(
+                    api_token=access_token.token, user_agent=user_agent
+                )
+            return AsyncCourtListener(
+                access_token=access_token.token, user_agent=user_agent
+            )
+        return AsyncCourtListener(user_agent=mcp_user_agent(stdio=True))
 
     @cached_property
     def input_validator(self) -> Draft202012Validator:
