@@ -3,14 +3,15 @@ jobs, cached token checks and the shared document cache."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 
@@ -18,6 +19,7 @@ import redis.asyncio as redis
 from courtlistener.settings import get_api_token
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.dependencies import get_access_token
+from redis.exceptions import LockError
 
 from courtlistener_mcp.settings import (
     ACTIVE_USERS_TTL_SECONDS,
@@ -103,6 +105,15 @@ class Session:
 
     async def _delete(self, key: str) -> None:
         raise NotImplementedError("_delete must be implemented by subclass")
+
+    @asynccontextmanager
+    async def lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[bool]:
+        """Hold *name* for up to *timeout* seconds, waiting up to *wait*
+        seconds for it; yields whether the lock was acquired."""
+        raise NotImplementedError("lock must be implemented by subclass")
+        yield False
 
     async def _get_user_scoped(self, suffix: str) -> Any:
         raw = await self._get(f"mcp:{user_key()}:{suffix}")
@@ -260,6 +271,26 @@ class RedisSession(Session):
             return int(await self.client.pfcount(*keys))
         return None
 
+    @asynccontextmanager
+    async def lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[bool]:
+        lock = self.client.lock(
+            f"mcp:lock:{name}", timeout=timeout, blocking_timeout=wait
+        )
+        acquired = False
+        with degrade_on_connection_error("lock"):
+            acquired = await lock.acquire()
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                with degrade_on_connection_error("unlock"):
+                    try:
+                        await lock.release()
+                    except LockError:
+                        logger.warning("lock %s expired before release", name)
+
     async def ping(self) -> bool:
         with degrade_on_connection_error("ping"):
             return bool(await cast("Awaitable[bool]", self.client.ping()))
@@ -272,6 +303,7 @@ class InMemorySession(Session):
     def __init__(self) -> None:
         self._data: dict[str, tuple[str, float]] = {}
         self._active: dict[str, set[str]] = {}
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     async def _get(self, key: str) -> str | None:
         entry = self._data.get(key)
@@ -288,6 +320,30 @@ class InMemorySession(Session):
 
     async def _delete(self, key: str) -> None:
         self._data.pop(key, None)
+
+    @asynccontextmanager
+    async def lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[bool]:
+        lock, users = self._locks.get(name, (asyncio.Lock(), 0))
+        self._locks[name] = (lock, users + 1)
+        try:
+            try:
+                await asyncio.wait_for(lock.acquire(), wait)
+                acquired = True
+            except TimeoutError:
+                acquired = False
+            try:
+                yield acquired
+            finally:
+                if acquired:
+                    lock.release()
+        finally:
+            lock, users = self._locks[name]
+            if users == 1:
+                del self._locks[name]
+            else:
+                self._locks[name] = (lock, users - 1)
 
     async def mark_active(
         self, user_hash: str, credential: str, day: date

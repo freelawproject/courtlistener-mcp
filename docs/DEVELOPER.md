@@ -37,7 +37,7 @@ courtlistener_mcp/
     __init__.py      the registry (MCP_TOOLS)
     base.py          MCPTool and WikiTool
     <tool_name>.py   e.g. search_document.py
-  auth/              proxy.py (OAuth proxy, auth gate), verifiers.py, store.py
+  auth/              proxy.py (OAuth proxy, auth gate), refresh.py (duplicate refreshes), verifiers.py, store.py
   server/            main.py, app.py (ASGI), middleware.py, prompts.py
 ```
 
