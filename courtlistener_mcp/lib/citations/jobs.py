@@ -9,7 +9,6 @@ from typing import Any
 
 from courtlistener import AsyncCourtListener
 from courtlistener.exceptions import CourtListenerAPIError
-from eyecite.models import CitationBase
 
 from courtlistener_mcp.lib.citations.extraction import (
     Resolutions,
@@ -17,7 +16,6 @@ from courtlistener_mcp.lib.citations.extraction import (
     citation_type_label,
     input_case_name,
     is_slip_key,
-    parallel_links,
     split_resolutions,
 )
 
@@ -84,8 +82,6 @@ class CitationJob:
     * ``verified``: the summarized citation-lookup result for each
       citation verified so far.
     * ``pending``: the citations still to send to the API.
-    * ``parallel_links``: pairs of citations the text gives together
-      for one case, such as two reporters' citations.
     """
 
     unique_citations: list[str] = field(default_factory=list)
@@ -93,14 +89,9 @@ class CitationJob:
     input_case_names: dict[str, str] = field(default_factory=dict)
     verified: dict[str, dict] = field(default_factory=dict)
     pending: list[str] = field(default_factory=list)
-    parallel_links: list[list[str]] = field(default_factory=list)
 
     @classmethod
-    def from_resolutions(
-        cls,
-        resolutions: Resolutions,
-        cites: list[CitationBase] | None = None,
-    ) -> CitationJob:
+    def from_resolutions(cls, resolutions: Resolutions) -> CitationJob:
         """Start a job from eyecite's resolved citations.
 
         Eyecite can resolve one citation string to several resources
@@ -109,7 +100,6 @@ class CitationJob:
         page number (keys like ``"586 U. S. None, Smith v. Jones"``) are
         kept apart by case name, and can't be resolved by the API, so
         they are marked unresolvable up front instead of being sent.
-        *cites*, the citations in text order, give the parallel links.
         """
         job = cls()
         refs: dict[str, Counter[str]] = {}
@@ -129,11 +119,6 @@ class CitationJob:
                     job.pending.append(key)
             refs[key].update(citation_type_label(c) for c in cite_list)
         job.resource_refs = {key: dict(c) for key, c in refs.items()}
-        job.parallel_links = [
-            link
-            for link in parallel_links(cites or [])
-            if all(key in refs for key in link)
-        ]
         return job
 
     @classmethod

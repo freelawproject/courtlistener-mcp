@@ -226,86 +226,11 @@ def _add_status(
         entry["api_status"] = status
 
 
-def resolved_cluster_id(result: dict | None) -> Any:
-    """The cluster a verification result resolved to, or None: a found
-    result's first cluster, or an ambiguous one's auto-resolved cluster."""
-    if result is None:
-        return None
-    clusters = result.get("clusters") or []
-    if result.get("status") == 200 and clusters:
-        return clusters[0].get("cluster_id")
-    if result.get("status") == 300:
-        resolved = auto_resolve_identical_clusters(clusters)
-        if resolved is not None:
-            return resolved.get("cluster_id")
-    return None
-
-
-def parallel_groups(job: CitationJob) -> list[list[str]]:
-    """The citations the text gives together for one case, two or more
-    per group, in text order."""
-    parent = {key: key for key in job.unique_citations}
-
-    def find(key: str) -> str:
-        while parent[key] != key:
-            key = parent[key]
-        return key
-
-    for a, b in job.parallel_links:
-        if a in parent and b in parent:
-            parent[find(b)] = find(a)
-    groups: dict[str, list[str]] = {}
-    for key in job.unique_citations:
-        groups.setdefault(find(key), []).append(key)
-    return [group for group in groups.values() if len(group) > 1]
-
-
-def parallel_notes(job: CitationJob, groups: list[list[str]]) -> list[str]:
-    """Notes on *groups*: what ``parallel_in_text`` means, and the cases
-    found through only some of their citations, or as different cases."""
-    if not groups:
-        return []
-    partial = conflicting = 0
-    for group in groups:
-        clusters = set()
-        unresolved = False
-        for key in group:
-            if key not in job.verified:
-                continue
-            cluster_id = resolved_cluster_id(job.verified[key])
-            if cluster_id is None:
-                unresolved = True
-            else:
-                clusters.add(cluster_id)
-        if len(clusters) > 1:
-            conflicting += 1
-        elif clusters and unresolved:
-            partial += 1
-    note = (
-        "parallel_in_text: the other citations the text gives for the "
-        "same case."
-    )
-    if partial:
-        note += (
-            f" {partial} case(s) were found through only some of them; "
-            "the others are not confirmed."
-        )
-    notes = [note]
-    if conflicting:
-        notes.append(
-            f"{conflicting} case(s) have parallel_in_text citations found "
-            "as different CourtListener cases; check which case the text "
-            "means."
-        )
-    return notes
-
-
 def verification_entry(
     key: str,
     result: dict | None,
     references: dict[str, int],
     input_case_name: str | None = None,
-    parallel_in_text: list[str] | None = None,
 ) -> dict:
     """One case citation's entry: its status, what it matched and how
     often the text references it, by type. A ``None`` result is pending.
@@ -323,24 +248,18 @@ def verification_entry(
         entry["status"] = "pending"
     else:
         _add_status(entry, result, input_case_name)
-    if parallel_in_text:
-        entry["parallel_in_text"] = parallel_in_text
     entry["references"] = references
     return entry
 
 
-def _entries(
-    job: CitationJob, keys: list[str], groups: list[list[str]]
-) -> list[dict]:
+def _entries(job: CitationJob, keys: list[str]) -> list[dict]:
     """The verification entries for *keys*, from *job*."""
-    group_of = {key: group for group in groups for key in group}
     return [
         verification_entry(
             key,
             job.verified.get(key),
             job.references(key),
             job.input_case_names.get(key),
-            [display_citation(k) for k in group_of.get(key, []) if k != key],
         )
         for key in keys
     ]
@@ -387,9 +306,8 @@ def analysis_result(
     notes: list[str] | None = None,
 ) -> dict:
     """``analyze_citations``' result, with *notes* after its own."""
-    groups = parallel_groups(job)
-    cases = _entries(job, job.unique_citations, groups)
-    all_notes = case_notes(cases) + parallel_notes(job, groups)
+    cases = _entries(job, job.unique_citations)
+    all_notes = case_notes(cases)
     if job.pending:
         all_notes.append(pending_note(job_id, len(job.pending)))
     all_notes.extend(notes or [])
@@ -422,14 +340,10 @@ def resume_result(
 ) -> dict:
     """``resume_citation_analysis``' result: progress and the citations
     this call verified, with *notes* after its own."""
-    groups = parallel_groups(job)
     cases = _entries(
-        job,
-        [key for key in job.unique_citations if key in newly_verified],
-        groups,
+        job, [key for key in job.unique_citations if key in newly_verified]
     )
-    touched = [group for group in groups if newly_verified.intersection(group)]
-    all_notes = case_notes(cases) + parallel_notes(job, touched)
+    all_notes = case_notes(cases)
     if job.pending:
         if not newly_verified:
             all_notes.append(

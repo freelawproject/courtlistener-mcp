@@ -5,7 +5,7 @@
 **Analyze Citations**
 
 - **Source:** `courtlistener_mcp/tools/analyze_citations.py`
-- **Estimated definition size:** ~432 tokens (description ~190, input schema ~155; cl100k_base)
+- **Estimated definition size:** ~426 tokens (description ~184, input schema ~155; cl100k_base)
 - **Parameters:** 3 (0 required)
 - **Raw input schema:** [`analyze_citations.inputs.json`](./analyze_citations.inputs.json)
 
@@ -16,10 +16,9 @@ CourtListener.
 
 Finds every citation and checks each case citation against
 CourtListener's case law. It shows the text's case name next to
-CourtListener's when they differ, and which citations the text gives
-together for one case, so a case found through only one of them is
-visible. Returns JSON whose notes explain the statuses and fields
-present. In ``counts``, ``case_citations`` are the distinct
+CourtListener's when they differ. Each citation is checked on its
+own; a case cited in several reporters has one entry per citation.
+Returns JSON whose notes explain the statuses and fields present. In ``counts``, ``case_citations`` are the distinct
 ``volume reporter page`` citations (a slip opinion cited without a
 page counts once per case name) and ``clusters`` the distinct
 CourtListener cases they matched.

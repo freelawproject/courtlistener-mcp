@@ -38,9 +38,6 @@ TYPE_LABELS: dict[type[CitationBase], str] = {
 
 XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
 
-# Text that may sit between two parallel citations of one case.
-PARALLEL_GAP = re.compile(r"[\s,]*")
-
 SLIP_PAGE = " None"
 SLIP_NAME = SLIP_PAGE + ", "
 
@@ -95,32 +92,6 @@ def canonical_key(cite: FullCitation) -> str:
         if name:
             key += f", {name}"
     return key
-
-
-def parallel_links(cites: list[CitationBase]) -> list[list[str]]:
-    """Pairs of citation keys the text cites together as one case.
-
-    Two full case citations are parallel when eyecite gives them the
-    same full span ("Brown v. Board, 347 U.S. 483, 495, 74 S. Ct. 686"),
-    or when only commas and spaces separate them. Citations that only
-    share a case name are not linked.
-    """
-    full = sorted(
-        (c for c in cites if isinstance(c, FullCaseCitation)),
-        key=lambda c: c.span()[0],
-    )
-    links: list[list[str]] = []
-    for a, b in zip(full, full[1:]):
-        key_a, key_b = canonical_key(a), canonical_key(b)
-        if key_a == key_b:
-            continue
-        text = a.document.plain_text if a.document is not None else None
-        gap = text[a.span()[1] : b.span()[0]] if text is not None else None
-        if a.full_span() == b.full_span() or (
-            gap is not None and PARALLEL_GAP.fullmatch(gap)
-        ):
-            links.append([key_a, key_b])
-    return links
 
 
 def is_slip_key(key: str) -> bool:
