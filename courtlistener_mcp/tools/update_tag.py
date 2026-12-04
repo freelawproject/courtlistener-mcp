@@ -1,11 +1,13 @@
+from typing import ClassVar
+
 from courtlistener.exceptions import CourtListenerAPIError
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.lib.tags import (
+    TAG_ACCESS_MESSAGES,
     TAG_ID_PROPERTY,
     TAG_PROPERTIES,
     is_duplicate,
-    tag_access_message,
 )
 from courtlistener_mcp.tools.base import MCPTool
 
@@ -28,6 +30,10 @@ class UpdateTagTool(MCPTool):
         idempotent_hint=True,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {
+        **TAG_ACCESS_MESSAGES,
+        400: "Could not update tag {tag_id}: {detail}",
+    }
 
     def get_input_schema(self) -> dict:
         return {
@@ -37,7 +43,7 @@ class UpdateTagTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         tag_id = arguments["tag_id"]
         changes = {
             field: arguments[field]
@@ -45,20 +51,18 @@ class UpdateTagTool(MCPTool):
             if arguments.get(field) is not None
         }
         if not changes:
-            return (
-                "Nothing to change: pass at least one of "
+            return {
+                "error": "Nothing to change: pass at least one of "
                 f"{', '.join(f'`{field}`' for field in TAG_PROPERTIES)}."
-            )
+            }
 
         async with self.get_client() as client:
             try:
                 return await client.tags.update(tag_id, **changes)
             except CourtListenerAPIError as e:
-                message = tag_access_message(e, tag_id)
-                if message:
-                    return message
-                if e.status_code != 400:
-                    raise
                 if is_duplicate(e) and "name" in changes:
-                    return f"You already have a tag named {changes['name']!r}."
-                return f"Could not update tag {tag_id}: {e.detail}"
+                    return {
+                        "error": "You already have a tag named "
+                        f"{changes['name']!r}."
+                    }
+                raise

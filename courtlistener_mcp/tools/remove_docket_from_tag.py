@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from courtlistener.exceptions import CourtListenerAPIError
 from mcp.types import ToolAnnotations
 
@@ -27,6 +29,7 @@ class RemoveDocketFromTagTool(MCPTool):
         idempotent_hint=True,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {403: OTHER_USERS_TAG}
 
     def get_input_schema(self) -> dict:
         return {
@@ -39,7 +42,7 @@ class RemoveDocketFromTagTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         tag_id = arguments["tag_id"]
         docket_id = arguments["docket_id"]
 
@@ -49,9 +52,9 @@ class RemoveDocketFromTagTool(MCPTool):
                 try:
                     await client.docket_tags.delete(docket_tag["id"])
                 except CourtListenerAPIError as e:
-                    if e.status_code == 403:
-                        return OTHER_USERS_TAG.format(tag_id=tag_id)
                     if e.status_code != 404:
                         raise
-                return f"Removed docket {docket_id} from tag {tag_id}."
-            return f"Docket {docket_id} isn't in tag {tag_id}."
+                return {
+                    "message": f"Removed docket {docket_id} from tag {tag_id}."
+                }
+            return {"message": f"Docket {docket_id} isn't in tag {tag_id}."}

@@ -35,9 +35,12 @@ class UnsubscribeFromDocketAlertTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         docket = arguments["docket"]
 
         async with self.get_client() as client:
             await client.docket_alerts.unsubscribe(docket)
-            return f"Unsubscribed from docket alert for docket {docket}."
+            return {
+                "message": "Unsubscribed from docket alert for docket "
+                f"{docket}."
+            }

@@ -1,4 +1,5 @@
-from courtlistener.exceptions import CourtListenerAPIError
+from typing import ClassVar
+
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.tools.base import MCPTool
@@ -19,6 +20,9 @@ class SubscribeToDocketAlertTool(MCPTool):
         idempotent_hint=False,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {
+        400: "Could not subscribe to docket {docket}: {detail}"
+    }
 
     def get_input_schema(self) -> dict:
         return {
@@ -33,13 +37,8 @@ class SubscribeToDocketAlertTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         docket = arguments["docket"]
 
         async with self.get_client() as client:
-            try:
-                return await client.docket_alerts.subscribe(docket)
-            except CourtListenerAPIError as e:
-                if e.status_code != 400:
-                    raise
-                return f"Could not subscribe to docket {docket}: {e.detail}"
+            return await client.docket_alerts.subscribe(docket)

@@ -123,6 +123,10 @@ class MCPTool(Tool):
     annotations: ToolAnnotations
     parameters: dict[str, Any] = Field(default_factory=dict)
     argument_aliases: ClassVar[dict[str, str]] = {}
+    # Messages for 4xx errors the user can act on, by status, formatted
+    # with the arguments and the API's `detail`; returned as `error`.
+    client_error_messages: ClassVar[dict[int, str]] = {}
+    suggest_usage_on_rate_limit: ClassVar[bool] = True
 
     def model_post_init(self, context: Any, /) -> None:
         super().model_post_init(context)
@@ -136,7 +140,7 @@ class MCPTool(Tool):
             "get_input_schema must be implemented by subclass"
         )
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         """The tool body; ``run`` validates, translates errors, serializes."""
         raise NotImplementedError("call must be implemented by subclass")
 
@@ -327,8 +331,10 @@ class MCPTool(Tool):
                 error_kind="invalid_fields",
             ) from exc
         except CourtListenerAPIError as exc:
-            error = await self.translate_api_error(exc)
-            raise error from exc
+            translated = await self.translate_api_error(exc, arguments)
+            if isinstance(translated, ToolError):
+                raise translated from exc
+            result = translated
         except WikiAPIError as exc:
             raise WikiToolError(
                 str(exc), tool_name=self.name, status=exc.status
@@ -340,16 +346,17 @@ class MCPTool(Tool):
                 status="connection",
             ) from exc
 
-        if isinstance(result, dict):
-            result = dump_result(result)
-        if not isinstance(result, str):
+        if not isinstance(result, dict):
             raise ValueError(f"Invalid result type: {type(result)}")
-        return ToolResult(content=[TextContent(type="text", text=result)])
+        return ToolResult(
+            content=[TextContent(type="text", text=dump_result(result))]
+        )
 
     async def translate_api_error(
-        self, exc: CourtListenerAPIError
-    ) -> ToolError:
-        """The ``ToolError`` a CourtListener API error surfaces as."""
+        self, exc: CourtListenerAPIError, arguments: dict
+    ) -> ToolError | dict:
+        """The ``ToolError`` to raise for a CourtListener API error, or
+        the ``{"error": ...}`` result to return for one the user can fix."""
         if exc.status_code == 401:
             # CL rejected a credential FastMCP accepted: drop it from
             # the token cache so the next request re-verifies.
@@ -369,12 +376,11 @@ class MCPTool(Tool):
             # A freshly verified token CL rejects is a real disagreement.
             return UnauthorizedToolError(message, tool_name=self.name)
         if exc.status_code == 429:
-            # The usage tool has its own throttle; don't point it at itself.
             hint = (
-                ""
-                if self.name == "get_api_usage"
-                else "Call `get_api_usage` to see current usage and "
+                "Call `get_api_usage` to see current usage and "
                 "when the limit resets. "
+                if self.suggest_usage_on_rate_limit
+                else ""
             )
             return SentryExemptToolError(
                 f"Rate limit exceeded: {exc}. {hint}For higher rate "
@@ -387,6 +393,9 @@ class MCPTool(Tool):
                 tool_name=self.name,
                 status=str(exc.status_code),
             )
+        message = self.client_error_messages.get(exc.status_code)
+        if message is not None:
+            return {"error": message.format(detail=exc.detail, **arguments)}
         return ToolError(
             f"CourtListener API error: {exc}", log_level=logging.WARNING
         )
@@ -398,9 +407,9 @@ class WikiTool(MCPTool):
     A sign-in without ``WIKI_SCOPES`` gets a message asking the user to
     reconnect, and the wiki is not called."""
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         if missing_wiki_scopes():
-            return MISSING_WIKI_SCOPES_MESSAGE
+            return {"error": MISSING_WIKI_SCOPES_MESSAGE}
         return await self.call_wiki(arguments)
 
     async def call_wiki(self, arguments: dict) -> dict:

@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from courtlistener.exceptions import CourtListenerAPIError
 from mcp.types import ToolAnnotations
 
@@ -24,6 +26,9 @@ class CreateTagTool(MCPTool):
         idempotent_hint=False,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {
+        400: "Could not create tag: {detail}"
+    }
 
     def get_input_schema(self) -> dict:
         return {
@@ -33,7 +38,7 @@ class CreateTagTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         name = arguments["name"]
 
         async with self.get_client() as client:
@@ -45,8 +50,6 @@ class CreateTagTool(MCPTool):
                     published=arguments.get("published"),
                 )
             except CourtListenerAPIError as e:
-                if e.status_code != 400:
-                    raise
                 if is_duplicate(e):
-                    return f"You already have a tag named {name!r}."
-                return f"Could not create tag: {e.detail}"
+                    return {"error": f"You already have a tag named {name!r}."}
+                raise

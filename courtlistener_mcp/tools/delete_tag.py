@@ -1,7 +1,8 @@
-from courtlistener.exceptions import CourtListenerAPIError
+from typing import ClassVar
+
 from mcp.types import ToolAnnotations
 
-from courtlistener_mcp.lib.tags import TAG_ID_PROPERTY, tag_access_message
+from courtlistener_mcp.lib.tags import TAG_ACCESS_MESSAGES, TAG_ID_PROPERTY
 from courtlistener_mcp.tools.base import MCPTool
 
 
@@ -23,6 +24,7 @@ class DeleteTagTool(MCPTool):
         idempotent_hint=True,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = TAG_ACCESS_MESSAGES
 
     def get_input_schema(self) -> dict:
         return {
@@ -32,15 +34,9 @@ class DeleteTagTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         tag_id = arguments["tag_id"]
 
         async with self.get_client() as client:
-            try:
-                await client.tags.delete(tag_id)
-            except CourtListenerAPIError as e:
-                message = tag_access_message(e, tag_id)
-                if message is None:
-                    raise
-                return message
-            return f"Deleted tag {tag_id}."
+            await client.tags.delete(tag_id)
+            return {"message": f"Deleted tag {tag_id}."}

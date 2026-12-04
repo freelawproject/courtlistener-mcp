@@ -1,5 +1,3 @@
-from typing import Any
-
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.lib.results import (
@@ -60,7 +58,7 @@ class CallEndpointTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> Any:
+    async def call(self, arguments: dict) -> dict:
         """Call the call_endpoint tool."""
         endpoint_id = arguments["endpoint_id"]
         query = arguments.get("query") or {}

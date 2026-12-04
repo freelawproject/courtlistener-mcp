@@ -1,5 +1,6 @@
 """Tests for the tag MCP tools."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -34,6 +35,12 @@ def _client_cm(client):
     cm.__aenter__.return_value = client
     cm.__aexit__.return_value = False
     return cm
+
+
+async def _result(tool, arguments: dict) -> dict:
+    """What *tool* returns through ``run``, decoded."""
+    result = await tool.run(arguments)
+    return json.loads(result.content[0].text)
 
 
 def _tool(monkeypatch, tool_cls, method, result):
@@ -73,9 +80,9 @@ class TestCreateTag:
             _api_error(400, DUPLICATE),
         )
 
-        result = await tool.call({"name": "patents"})
+        result = await _result(tool, {"name": "patents"})
 
-        assert result == "You already have a tag named 'patents'."
+        assert result == {"error": "You already have a tag named 'patents'."}
 
     async def test_other_400_returns_detail(self, monkeypatch):
         tool, _ = _tool(
@@ -85,10 +92,10 @@ class TestCreateTag:
             _api_error(400, {"name": ["Enter a valid slug."]}),
         )
 
-        result = await tool.call({"name": "patents"})
+        result = await _result(tool, {"name": "patents"})
 
-        assert result.startswith("Could not create tag:")
-        assert "valid slug" in result
+        assert result["error"].startswith("Could not create tag:")
+        assert "valid slug" in result["error"]
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _tool(
@@ -124,7 +131,7 @@ class TestUpdateTag:
         result = await tool.call({"tag_id": 5})
 
         update.assert_not_awaited()
-        assert result.startswith("Nothing to change")
+        assert result["error"].startswith("Nothing to change")
 
     @pytest.mark.parametrize(
         "status, message",
@@ -143,9 +150,9 @@ class TestUpdateTag:
             _api_error(status, {"detail": "…"}),
         )
 
-        result = await tool.call({"tag_id": 5, "title": "x"})
+        result = await _result(tool, {"tag_id": 5, "title": "x"})
 
-        assert result.startswith(message)
+        assert result["error"].startswith(message)
 
     async def test_rename_to_a_taken_name(self, monkeypatch):
         tool, _ = _tool(
@@ -155,9 +162,9 @@ class TestUpdateTag:
             _api_error(400, DUPLICATE),
         )
 
-        result = await tool.call({"tag_id": 5, "name": "taken"})
+        result = await _result(tool, {"tag_id": 5, "name": "taken"})
 
-        assert result == "You already have a tag named 'taken'."
+        assert result == {"error": "You already have a tag named 'taken'."}
 
     async def test_unique_set_400_without_a_rename(self, monkeypatch):
         tool, _ = _tool(
@@ -167,9 +174,9 @@ class TestUpdateTag:
             _api_error(400, DUPLICATE),
         )
 
-        result = await tool.call({"tag_id": 5, "title": "x"})
+        result = await _result(tool, {"tag_id": 5, "title": "x"})
 
-        assert result.startswith("Could not update tag 5:")
+        assert result["error"].startswith("Could not update tag 5:")
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _tool(
@@ -198,7 +205,7 @@ class TestDeleteTag:
         result = await tool.call({"tag_id": 5})
 
         delete.assert_awaited_once_with(5)
-        assert result == "Deleted tag 5."
+        assert result == {"message": "Deleted tag 5."}
 
     @pytest.mark.parametrize(
         "status, message",
@@ -217,7 +224,9 @@ class TestDeleteTag:
             _api_error(status, {"detail": "…"}),
         )
 
-        assert (await tool.call({"tag_id": 5})).startswith(message)
+        result = await _result(tool, {"tag_id": 5})
+
+        assert result["error"].startswith(message)
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _tool(
@@ -240,14 +249,16 @@ class TestAddDocketToTag:
         assert result == DOCKET_TAG
 
     @pytest.mark.parametrize(
-        "detail, message",
+        "detail, key, message",
         [
             (
                 {"tag": ['Invalid pk "5" - object does not exist.']},
+                "error",
                 "You have no tag with id 5.",
             ),
             (
                 {"docket": ['Invalid pk "123" - object does not exist.']},
+                "error",
                 "No docket found with id 123.",
             ),
             (
@@ -256,13 +267,18 @@ class TestAddDocketToTag:
                         "The fields docket, tag must make a unique set."
                     ]
                 },
+                "message",
                 "Docket 123 is already in tag 5.",
             ),
-            ("Bad request", "Could not add docket 123 to tag 5: Bad request"),
+            (
+                "Bad request",
+                "error",
+                "Could not add docket 123 to tag 5: Bad request",
+            ),
         ],
     )
     async def test_400s_return_clean_messages(
-        self, monkeypatch, detail, message
+        self, monkeypatch, detail, key, message
     ):
         tool, _ = _tool(
             monkeypatch,
@@ -271,9 +287,10 @@ class TestAddDocketToTag:
             _api_error(400, detail),
         )
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
+        result = await _result(tool, {"tag_id": 5, "docket_id": 123})
 
-        assert result.startswith(message)
+        assert list(result) == [key]
+        assert result[key].startswith(message)
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _tool(
@@ -314,7 +331,7 @@ class TestRemoveDocketFromTag:
 
         client.docket_tags.list.assert_called_once_with(tag=5, docket=123)
         client.docket_tags.delete.assert_awaited_once_with(9)
-        assert result == "Removed docket 123 from tag 5."
+        assert result == {"message": "Removed docket 123 from tag 5."}
 
     async def test_docket_not_in_tag(self, monkeypatch):
         tool, client = _remove_tool(monkeypatch, docket_tags=())
@@ -322,16 +339,16 @@ class TestRemoveDocketFromTag:
         result = await tool.call({"tag_id": 5, "docket_id": 123})
 
         client.docket_tags.delete.assert_not_awaited()
-        assert result == "Docket 123 isn't in tag 5."
+        assert result == {"message": "Docket 123 isn't in tag 5."}
 
     async def test_another_users_tag(self, monkeypatch):
         tool, _ = _remove_tool(
             monkeypatch, delete=_api_error(403, {"detail": "…"})
         )
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
+        result = await _result(tool, {"tag_id": 5, "docket_id": 123})
 
-        assert result.startswith("Tag 5 belongs to another user.")
+        assert result["error"].startswith("Tag 5 belongs to another user.")
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _remove_tool(monkeypatch, delete=_api_error(500, "boom"))

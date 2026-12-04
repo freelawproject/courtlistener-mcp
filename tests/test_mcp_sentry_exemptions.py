@@ -8,7 +8,9 @@ rejects mean the authorization server and API disagree (reported).
 Upstream 5xx always reports.
 """
 
+import json
 import sys
+from typing import ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -34,18 +36,22 @@ def _api_error(status_code: int, detail) -> CourtListenerAPIError:
     return CourtListenerAPIError(status_code, detail, response)
 
 
-async def _run_tool_raising(exc, tool_name="fake_tool"):
+async def _run_tool_raising(
+    exc, suggests_usage=True, messages=None, arguments=None
+):
     class FakeTool(MCPTool):
-        name: str = tool_name
+        name: str = "fake_tool"
         annotations: ToolAnnotations = ToolAnnotations(title="Fake")
+        suggest_usage_on_rate_limit: ClassVar[bool] = suggests_usage
+        client_error_messages: ClassVar[dict[int, str]] = messages or {}
 
         def get_input_schema(self) -> dict:
-            return {"type": "object", "properties": {}}
+            return {"type": "object", "properties": {"id": {}}}
 
         async def call(self, arguments):
             raise exc
 
-    return await FakeTool().run({})
+    return await FakeTool().run(arguments or {})
 
 
 class TestRunErrorClassification:
@@ -66,7 +72,7 @@ class TestRunErrorClassification:
     ):
         error = _api_error(429, {"detail": "Request was throttled."})
         with pytest.raises(SentryExemptToolError) as excinfo:
-            await _run_tool_raising(error, tool_name="get_api_usage")
+            await _run_tool_raising(error, suggests_usage=False)
         assert "get_api_usage" not in str(excinfo.value)
         assert "donate.free.law" in str(excinfo.value)
 
@@ -186,6 +192,24 @@ class TestRunErrorClassification:
             await _run_tool_raising(error)
         assert not isinstance(excinfo.value, UpstreamCourtListenerError)
         assert not isinstance(excinfo.value, SentryExemptToolError)
+
+    @pytest.mark.asyncio
+    async def test_4xx_with_a_message_returns_an_error_result(self):
+        error = _api_error(400, {"name": ["Enter a valid slug."]})
+        result = await _run_tool_raising(
+            error,
+            messages={400: "Could not change {id}: {detail}"},
+            arguments={"id": 5},
+        )
+        assert json.loads(result.content[0].text) == {
+            "error": "Could not change 5: {'name': ['Enter a valid slug.']}"
+        }
+
+    @pytest.mark.asyncio
+    async def test_4xx_without_a_message_still_raises(self):
+        error = _api_error(404, {"detail": "Not found."})
+        with pytest.raises(ToolError, match="CourtListener API error"):
+            await _run_tool_raising(error, messages={400: "Bad: {detail}"})
 
 
 class TestBeforeSend:

@@ -39,17 +39,18 @@ class WithdrawPrayerTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         recap_document_id = arguments["recap_document_id"]
 
         async with self.get_client() as client:
             prayers = client.prayers.list(recap_document=recap_document_id)
             async for prayer in prayers:
                 await client.prayers.delete(prayer["id"])
-                return (
-                    f"Withdrew prayer for RECAP document {recap_document_id}."
-                )
-            return (
-                f"No pending prayer found for RECAP document "
+                return {
+                    "message": "Withdrew prayer for RECAP document "
+                    f"{recap_document_id}."
+                }
+            return {
+                "message": "No pending prayer found for RECAP document "
                 f"{recap_document_id}."
-            )
+            }

@@ -219,7 +219,7 @@ async def test_a_sign_in_without_the_wiki_scopes_is_told_to_reconnect(
 ):
     sign_in(access_token(scopes))
     wiki_get = patch_wiki_get(monkeypatch, tool, answer)
-    assert await tool.call(arguments) == MISSING_WIKI_SCOPES_MESSAGE
+    assert await tool.call(arguments) == {"error": MISSING_WIKI_SCOPES_MESSAGE}
     wiki_get.assert_not_awaited()
 
 

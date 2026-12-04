@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, ClassVar
 
 from mcp.types import ToolAnnotations
 
@@ -50,6 +50,7 @@ class GetApiUsageTool(MCPTool):
         idempotent_hint=True,
         open_world_hint=False,
     )
+    suggest_usage_on_rate_limit: ClassVar[bool] = False
 
     def get_input_schema(self) -> dict:
         return {
