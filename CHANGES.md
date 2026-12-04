@@ -14,6 +14,7 @@ Changes:
 
 Fixes:
 - `extract_citations` and `analyze_citations` no longer fail on a citation without a volume, such as the loose-leaf `Pens. Plan Guide (CCH) P 23962R`.
+- `analyze_citations` no longer fails on XML that starts with an encoding declaration (`<?xml version="1.0" encoding="UTF-8"?>`).
 
 ### 1.3.2 - 2026-11-30
 

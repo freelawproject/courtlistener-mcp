@@ -4,6 +4,7 @@ citation types, keys, case names and reference counts."""
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, TypeAlias
@@ -35,6 +36,8 @@ TYPE_LABELS: dict[type[CitationBase], str] = {
     UnknownCitation: "unknown",
 }
 
+XML_DECLARATION = re.compile(r"^\s*<\?xml[^>]*\?>")
+
 SLIP_PAGE = " None"
 SLIP_NAME = SLIP_PAGE + ", "
 
@@ -55,7 +58,11 @@ async def find_citations(
 
     def work() -> tuple[list[CitationBase], Resolutions]:
         plain = (
-            clean_text(text, ["html", "all_whitespace"]) if markup else text
+            clean_text(
+                XML_DECLARATION.sub("", text), ["html", "all_whitespace"]
+            )
+            if markup
+            else text
         )
         cites = get_citations(plain)
         resolutions = resolve_citations(cites) if resolve and cites else {}
