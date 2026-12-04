@@ -15,6 +15,7 @@ from courtlistener_mcp.lib.schema import (
     endpoint_model,
     is_long_choice_field,
     long_choices,
+    prepare_choices_str,
 )
 from courtlistener_mcp.tools import MCP_TOOLS
 
@@ -139,6 +140,16 @@ class TestSchemasEnumerateInline:
         assert "Valid choices:" in desc
         assert "get_choices" not in desc
 
+    def test_short_lists_are_compact_json(self):
+        choices = [
+            {"value": "a", "display_name": "Ä"},
+            {"value": "b", "display_name": "B"},
+        ]
+        assert prepare_choices_str(choices) == (
+            'Valid choices:\n\n[{"value":"a","display_name":"Ä"},'
+            '{"value":"b","display_name":"B"}]'
+        )
+
     @pytest.mark.asyncio
     async def test_fields_lists_are_never_truncated(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
@@ -147,7 +158,7 @@ class TestSchemasEnumerateInline:
         desc = schema["properties"]["fields"]["description"]
         assert "Valid choices:" in desc
         assert "get_choices" not in desc
-        assert '"value": "docket_number_core"' in desc
+        assert '"value":"docket_number_core"' in desc
 
     @pytest.mark.asyncio
     async def test_long_lists_in_endpoint_schemas_point_at_get_choices(self):

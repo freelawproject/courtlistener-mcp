@@ -68,11 +68,11 @@ def fence_json_chunks(description: str) -> str:
         stripped = chunk.strip()
         if stripped.startswith(("[", "{")):
             try:
-                json.loads(stripped)
+                data = json.loads(stripped)
             except ValueError:
                 pass
             else:
-                chunk = f"```json\n{stripped}\n```"
+                chunk = f"```json\n{dump_json(data)}```"
         chunks.append(chunk)
     return "\n\n".join(chunks)
 

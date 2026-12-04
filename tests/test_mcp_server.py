@@ -7,6 +7,7 @@ the server through a real client session.
 """
 
 import json
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -15,6 +16,7 @@ from courtlistener.exceptions import CourtListenerAPIError
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from key_value.aio.stores.memory import MemoryStore
+from mcp.types import ToolAnnotations
 
 import courtlistener_mcp.auth.store as storage_mod
 import courtlistener_mcp.server.main as server_mod
@@ -26,6 +28,7 @@ from courtlistener_mcp.session import (
 )
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tools import MCP_TOOLS
+from courtlistener_mcp.tools.base import MCPTool, dump_result
 from courtlistener_mcp.tools.get_counts import GetCountsTool
 
 pytestmark = pytest.mark.asyncio
@@ -331,3 +334,35 @@ class TestHttpApp:
         assert bodies["set"]["config"] == {"oauth_client": True}
         assert bodies["unset"]["config"] == {"oauth_client": False}
         assert bodies["unset"]["status"] == "healthy"
+
+
+async def test_dict_results_are_compact_json():
+    class FakeTool(MCPTool):
+        name: str = "fake"
+        annotations: ToolAnnotations = ToolAnnotations(title="Fake")
+
+        def get_input_schema(self) -> dict:
+            return {"type": "object", "properties": {}}
+
+        async def call(self, arguments):
+            return {
+                "case_name": "Müller v. Oregon",
+                "date_filed": date(1908, 2, 24),
+                "ids": [1, 2],
+            }
+
+    result = await FakeTool().run({})
+    assert result.content[0].text == (
+        '{"case_name":"Müller v. Oregon","date_filed":"1908-02-24",'
+        '"ids":[1,2]}'
+    )
+
+
+async def test_lone_surrogates_are_escaped():
+    text = dump_result(
+        {"text": "a\ud800b", "name": "Müller", "date": date(1908, 2, 24)}
+    )
+    assert text == (
+        '{"text":"a\\ud800b","name":"M\\u00fcller","date":"1908-02-24"}'
+    )
+    text.encode("utf-8")

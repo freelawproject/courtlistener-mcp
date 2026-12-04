@@ -100,6 +100,22 @@ async def resolve_document_arguments(
     return "recap_document", arguments["recap_document_id"], []
 
 
+def dump_result(result: dict) -> str:
+    """*result* as compact JSON, with non-ASCII characters as they are
+    unless the text can't be encoded as UTF-8 (a lone surrogate)."""
+    text = json.dumps(
+        result,
+        default=json_default,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(result, default=json_default, separators=(",", ":"))
+    return text
+
+
 class MCPTool(Tool):
     """A FastMCP tool with a hand-written input schema and a CL client."""
 
@@ -325,7 +341,7 @@ class MCPTool(Tool):
             ) from exc
 
         if isinstance(result, dict):
-            result = json.dumps(result, default=json_default, indent=2)
+            result = dump_result(result)
         if not isinstance(result, str):
             raise ValueError(f"Invalid result type: {type(result)}")
         return ToolResult(content=[TextContent(type="text", text=result)])
