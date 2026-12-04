@@ -5,9 +5,10 @@
 The following changes are not yet released, but are code complete:
 
 Features:
--
+- Identify the server to CourtListener and the wiki with `courtlistener-mcp/<GIT_SHA> (MCP Server; +<MCP_BASE_URL>; Free Law Project)`, followed by the API client's own token, on tool calls, token verification, OAuth code exchange and refresh, and wiki requests. Stdio mode sends `stdio` in place of the URL, and builds without `GIT_SHA` send the package version. Before, these requests went out as httpx's default `python-httpx/x.y`, so MCP traffic looked like any Python script in CourtListener's logs.
 
 Changes:
+- Upgrade `courtlistener-api-client` from 2.0.2 to 2.1.0, for its `user_agent` option.
 - Tools return compact JSON, without indentation and with non-ASCII characters as is, which cuts about a quarter of the tokens in a typical search or endpoint result (a third of an `analyze_citations` result). The choices listed in tool and endpoint schemas are compact too, which shrinks the `search` tool's definition by about 470 tokens.
 - Every tool now returns a JSON object. Results that used to be plain text come back as `{"message": ...}`, and problems the user can fix (a missing tag, an invalid query, a duplicate name) as `{"error": ...}`, with the same wording as before. The tag, alert and prayer tools declare their 400, 403 and 404 messages (`client_error_messages`), and `MCPTool.translate_api_error` handles them in one place, leaving only cases like "already praying" in the tools. `get_api_usage` turns off the rate-limit hint that points at itself with a class attribute instead of a check of its name.
 - The server instructions are half as long (about 2,800 characters instead of 5,600), so clients that cut off long instructions keep the guidance on text fields, PDFs, links and tags. Guidance the tool descriptions already give is left to them.
