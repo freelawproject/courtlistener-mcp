@@ -19,7 +19,6 @@ TEXT = (
 )
 
 
-@pytest.mark.asyncio
 async def test_extraction_runs_off_the_event_loop():
     loop_thread = threading.get_ident()
     seen: dict[str, int] = {}
@@ -46,7 +45,6 @@ async def test_extraction_runs_off_the_event_loop():
     assert len(resolutions) == 2
 
 
-@pytest.mark.asyncio
 async def test_event_loop_keeps_running_during_extraction():
     """A slow extraction leaves the loop free for other requests."""
     ticks = 0
@@ -70,14 +68,12 @@ async def test_event_loop_keeps_running_during_extraction():
     assert ticks >= 5
 
 
-@pytest.mark.asyncio
 async def test_no_resolution_when_not_asked():
     cites, resolutions = await find_citations(TEXT, resolve=False)
     assert len(cites) == 3
     assert resolutions == {}
 
 
-@pytest.mark.asyncio
 async def test_extract_citations_tool_output():
     tool = MCP_TOOLS["extract_citations"]
     resolved = await tool.call({"text": TEXT})
@@ -98,7 +94,6 @@ async def test_extract_citations_tool_output():
         }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "tool_name", ["extract_citations", "analyze_citations"]
 )
@@ -114,7 +109,6 @@ async def test_text_over_the_limit_is_rejected(tool_name):
     assert raised.value.argument_names == ["text"]
 
 
-@pytest.mark.asyncio
 async def test_text_at_the_limit_is_accepted():
     tool = MCP_TOOLS["extract_citations"]
     text = "x" * analysis.MAX_TEXT_LENGTH

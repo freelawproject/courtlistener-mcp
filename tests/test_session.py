@@ -32,6 +32,7 @@ from courtlistener_mcp.settings import (
     settings,
 )
 from courtlistener_mcp.tokens import TokenKind
+from tests.helpers import redis_session
 
 
 @pytest.fixture(autouse=True)
@@ -273,13 +274,11 @@ class TestRedisSessionDegradation:
     those are bugs, and swallowing them would hide corruption."""
 
     def _failing_session(self, exc: Exception) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(
+        return redis_session(
             get=AsyncMock(side_effect=exc),
             set=AsyncMock(side_effect=exc),
             delete=AsyncMock(side_effect=exc),
         )
-        return session
 
     @pytest.mark.parametrize(
         "exc",
@@ -333,9 +332,7 @@ class TestBaseSessionIsAbstract:
 
 class TestRedisSessionPing:
     def _session(self, **ping_kwargs) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(ping=AsyncMock(**ping_kwargs))
-        return session
+        return redis_session(ping=AsyncMock(**ping_kwargs))
 
     def test_reports_a_reachable_server(self):
         assert run(self._session(return_value=True).ping()) is True
@@ -391,11 +388,10 @@ class TestActiveUsers:
 
 class TestRedisActiveUsers:
     def _session(self, execute=None, **commands) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
         pipe = MagicMock(execute=execute or AsyncMock(return_value=[1, True]))
         pipeline = MagicMock()
         pipeline.__aenter__.return_value = pipe
-        session._client = MagicMock(
+        session = redis_session(
             pipeline=MagicMock(return_value=pipeline), **commands
         )
         session._client.pipe = pipe

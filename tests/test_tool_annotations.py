@@ -105,12 +105,6 @@ EXPECTED_TITLES = {
 
 
 class TestToolAnnotations:
-    def test_all_tools_have_annotations(self):
-        """Every tool must expose a non-None annotations object."""
-        for name, tool in MCP_TOOLS.items():
-            t = tool
-            assert t.annotations is not None, f"{name} missing annotations"
-
     def test_all_tools_accounted_for(self):
         """READ_ONLY_TOOLS | WRITE_TOOLS must exactly match MCP_TOOLS."""
         assert set(MCP_TOOLS.keys()) == READ_ONLY_TOOLS | WRITE_TOOLS
@@ -118,68 +112,52 @@ class TestToolAnnotations:
     def test_read_only_tools(self):
         """All read-only tools must have readOnlyHint=True."""
         for name in READ_ONLY_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.read_only_hint is True, name
+            assert MCP_TOOLS[name].annotations.read_only_hint is True, name
 
     def test_write_tools(self):
         """All write tools must have readOnlyHint=False."""
         for name in WRITE_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.read_only_hint is False, name
+            assert MCP_TOOLS[name].annotations.read_only_hint is False, name
 
     def test_destructive_tools(self):
         """Delete tools must have destructiveHint=True."""
         for name in DESTRUCTIVE_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.destructive_hint is True, name
+            assert MCP_TOOLS[name].annotations.destructive_hint is True, name
 
     def test_non_destructive_write_tools(self):
         """Create tools must have destructiveHint=False."""
         for name in WRITE_TOOLS - DESTRUCTIVE_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.destructive_hint is False, name
+            assert MCP_TOOLS[name].annotations.destructive_hint is False, name
 
     def test_non_idempotent_tools(self):
         """Create and cursor-advancing tools must have idempotentHint=False."""
         for name in NON_IDEMPOTENT_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.idempotent_hint is False, name
+            assert MCP_TOOLS[name].annotations.idempotent_hint is False, name
 
     def test_idempotent_tools(self):
         """All other tools must have idempotentHint=True."""
         for name in set(MCP_TOOLS.keys()) - NON_IDEMPOTENT_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.idempotent_hint is True, name
+            assert MCP_TOOLS[name].annotations.idempotent_hint is True, name
 
     def test_open_world_tools(self):
         """Alert tools must have openWorldHint=True."""
         for name in OPEN_WORLD_TOOLS:
-            t = MCP_TOOLS[name]
-            assert t.annotations.open_world_hint is True, name
+            assert MCP_TOOLS[name].annotations.open_world_hint is True, name
 
     def test_closed_world_tools(self):
         """All other tools must have openWorldHint=False."""
         closed_world_tools = set(MCP_TOOLS.keys()) - OPEN_WORLD_TOOLS
         for name in closed_world_tools:
-            t = MCP_TOOLS[name]
-            assert t.annotations.open_world_hint is False, name
+            assert MCP_TOOLS[name].annotations.open_world_hint is False, name
 
 
 class TestToolTitles:
-    def test_all_tools_have_titles(self):
-        """Every registered tool must have a non-empty title."""
-        for name, tool in MCP_TOOLS.items():
-            t = tool
-            assert t.annotations is not None, f"{name} missing annotations"
-            assert t.annotations.title, f"{name} missing title"
-
     def test_titles_are_human_readable(self):
         """Titles must not be snake_case machine names."""
         for name, tool in MCP_TOOLS.items():
-            t = tool
-            assert "_" not in t.annotations.title, (
+            assert "_" not in tool.annotations.title, (
                 f"{name} title looks like a machine name: "
-                f"{t.annotations.title!r}"
+                f"{tool.annotations.title!r}"
             )
 
     def test_title_values(self):
@@ -188,8 +166,7 @@ class TestToolTitles:
             "EXPECTED_TITLES is out of sync with MCP_TOOLS"
         )
         for name, expected_title in EXPECTED_TITLES.items():
-            t = MCP_TOOLS[name]
-            assert t.annotations.title == expected_title, (
-                f"{name}: expected {expected_title!r}, "
-                f"got {t.annotations.title!r}"
+            title = MCP_TOOLS[name].annotations.title
+            assert title == expected_title, (
+                f"{name}: expected {expected_title!r}, got {title!r}"
             )

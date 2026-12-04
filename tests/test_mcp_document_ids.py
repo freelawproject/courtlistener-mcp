@@ -8,13 +8,9 @@ added top-level ``opinion_id`` in search results, and ``cluster_id``
 arguments on the tools that take a document id.
 """
 
-import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
-from courtlistener.exceptions import CourtListenerAPIError
 from fastmcp.exceptions import ToolError
 
 from courtlistener_mcp.exceptions import (
@@ -32,83 +28,31 @@ from courtlistener_mcp.lib.opinions import (
     summarize_opinions,
 )
 from courtlistener_mcp.lib.results import filter_results_by_fields
-from courtlistener_mcp.session import InMemorySession, get_session, set_session
 from courtlistener_mcp.tools import MCP_TOOLS
 from courtlistener_mcp.tools.analyze_citations import AnalyzeCitationsTool
 from courtlistener_mcp.tools.get_more_results import GetMoreResultsTool
 from courtlistener_mcp.tools.read_document import ReadDocumentTool
 from courtlistener_mcp.tools.search import SearchTool
 from courtlistener_mcp.tools.search_document import SearchDocumentTool
+from tests.helpers import FakeIterator, api_error
 
-
-class FakeIterator:
-    """The slice of the AsyncResourceIterator interface the tools consume."""
-
-    def __init__(self, results):
-        self._results = list(results)
-        self._current_page = SimpleNamespace(
-            results=self._results, count=len(self._results)
-        )
-        self._page_result_index = len(self._results)
-
-    async def get_current_page(self):
-        return self._current_page
-
-    async def __aiter__(self):
-        for item in self._results:
-            yield item
-
-    async def has_next(self):
-        return False
-
-    async def has_more(self):
-        return self._page_result_index < len(self._results) or (
-            await self.has_next()
-        )
-
-    async def dump(self):
-        return {}
-
-
-def run(coro):
-    return asyncio.run(coro)
+pytestmark = pytest.mark.usefixtures("memory_session", "stdio_credential")
 
 
 def ids(opinions):
     return [opinion["id"] for opinion in opinions]
 
 
-@pytest.fixture(autouse=True)
-def stdio_credential(monkeypatch):
-    monkeypatch.setenv("COURTLISTENER_API_TOKEN", "test-token")
-
-
-@pytest.fixture(autouse=True)
-def in_memory_session():
-    set_session(InMemorySession())
-    yield
-    set_session(None)
-
-
-def api_error(status: int) -> CourtListenerAPIError:
-    """A CourtListener API error with *status*."""
-    return CourtListenerAPIError(
-        status, {"detail": "error"}, httpx.Response(status)
-    )
-
-
-def make_client(
+def serve(
+    client,
     opinion_texts: dict[int, str] | None = None,
     cluster_opinions: dict[int, list[int] | list[dict]] | None = None,
 ):
-    """A client mock serving the fetches the document tools perform.
+    """Serve opinion texts and cluster opinions from *client*.
 
     ``cluster_opinions`` maps a cluster id to its opinions, given either
     as bare ids or as dicts when a test cares about ``type`` order.
     """
-    client = MagicMock()
-    client.__aenter__.return_value = client
-    client.__aexit__.return_value = False
 
     async def opinions_get(document_id, fields=None):
         return {
@@ -125,7 +69,7 @@ def make_client(
         )
 
     client.opinions.get.side_effect = opinions_get
-    client.opinions.list.side_effect = opinions_list
+    client.opinions.list = MagicMock(side_effect=opinions_list)
     return client
 
 
@@ -247,21 +191,22 @@ class TestAddOpinionIds:
         add_opinion_ids(results)
         assert results[0]["opinion_id"] == 1
 
-    def test_search_tool_adds_id_and_fields_filtering_keeps_it(self):
+    async def test_search_tool_adds_id_and_fields_filtering_keeps_it(
+        self, cl_client
+    ):
         """The added id must survive `fields` — the recommended usage."""
-        tool = SearchTool()
-        client = make_client()
-        client.search.list.return_value = FakeIterator(
-            [
-                {
-                    "caseName": "NYSA Series Trust v. Dessein",
-                    "cluster_id": 8695893,
-                    "opinions": [{"id": 8678997}],
-                }
-            ]
+        cl_client.search.list = MagicMock(
+            return_value=FakeIterator(
+                [
+                    {
+                        "caseName": "NYSA Series Trust v. Dessein",
+                        "cluster_id": 8695893,
+                        "opinions": [{"id": 8678997}],
+                    }
+                ]
+            )
         )
-        with patch.object(SearchTool, "get_client", return_value=client):
-            result = run(tool.call({"type": "o", "fields": ["caseName"]}))
+        result = await SearchTool().call({"type": "o", "fields": ["caseName"]})
         assert result["results"] == [
             {
                 "caseName": "NYSA Series Trust v. Dessein",
@@ -271,44 +216,39 @@ class TestAddOpinionIds:
         ]
         assert "missing_fields" not in result
 
-    def test_get_more_results_adds_opinion_id(self):
-        tool = GetMoreResultsTool()
-        client = make_client()
-        run(get_session().store_query("qid12345", {"response": {}}))
+    async def test_get_more_results_adds_opinion_id(
+        self, cl_client, memory_session
+    ):
+        await memory_session.store_query("qid12345", {"response": {}})
         fake = FakeIterator([{"cluster_id": 1, "opinions": [{"id": 42}]}])
         fake._page_result_index = 0  # unconsumed results remain
-        with (
-            patch.object(
-                GetMoreResultsTool, "get_client", return_value=client
-            ),
-            patch(
-                "courtlistener_mcp.tools.get_more_results."
-                "AsyncResourceIterator"
-            ) as iterator_cls,
-        ):
+        with patch(
+            "courtlistener_mcp.tools.get_more_results.AsyncResourceIterator"
+        ) as iterator_cls:
             iterator_cls.load.return_value = fake
-            result = run(tool.call({"query_id": "qid12345"}))
+            result = await GetMoreResultsTool().call({"query_id": "qid12345"})
         assert result["results"][0]["opinion_id"] == 42
 
 
 class TestResolveClusterOpinionIds:
-    def test_returns_the_cluster_s_opinion_ids(self):
-        client = make_client(cluster_opinions={8695893: [8678997, 8678998]})
-        assert ids(run(resolve_cluster_opinions(8695893, client))) == [
+    async def test_returns_the_cluster_s_opinion_ids(self, cl_client):
+        serve(cl_client, cluster_opinions={8695893: [8678997, 8678998]})
+        assert ids(await resolve_cluster_opinions(8695893, cl_client)) == [
             8678997,
             8678998,
         ]
 
-    def test_empty_cluster_raises(self):
-        client = make_client(cluster_opinions={})
+    async def test_empty_cluster_raises(self, cl_client):
+        serve(cl_client, cluster_opinions={})
         with pytest.raises(ValueError, match="no opinions"):
-            run(resolve_cluster_opinions(123, client))
+            await resolve_cluster_opinions(123, cl_client)
 
-    def test_ordering_key_decides(self):
+    async def test_ordering_key_decides(self, cl_client):
         """Citizens United (cluster 1741) as the API really returns it:
         highest ordering_key first, so the last partial dissent leads
         and the legacy combined opinion carries no key at all."""
-        client = make_client(
+        serve(
+            cl_client,
             cluster_opinions={
                 1741: [
                     {
@@ -334,9 +274,9 @@ class TestResolveClusterOpinionIds:
                     {"id": 9413187, "type": "020lead", "ordering_key": 1},
                     {"id": 1741, "type": "010combined", "ordering_key": None},
                 ]
-            }
+            },
         )
-        assert ids(run(resolve_cluster_opinions(1741, client))) == [
+        assert ids(await resolve_cluster_opinions(1741, cl_client)) == [
             9413187,  # Kennedy's majority, ordering_key 1
             9413188,
             9413189,
@@ -345,35 +285,43 @@ class TestResolveClusterOpinionIds:
             1741,  # no ordering_key, so last
         ]
 
-    def test_type_breaks_ties_when_ordering_key_is_absent(self):
+    async def test_type_breaks_ties_when_ordering_key_is_absent(
+        self, cl_client
+    ):
         """Older imported clusters carry no ordering_key at all."""
-        client = make_client(
+        serve(
+            cl_client,
             cluster_opinions={
                 5: [
                     {"id": 10, "type": "040dissent", "ordering_key": None},
                     {"id": 11, "type": "030concurrence", "ordering_key": None},
                     {"id": 12, "type": "020lead", "ordering_key": None},
                 ]
-            }
+            },
         )
-        assert ids(run(resolve_cluster_opinions(5, client)))[0] == 12
+        assert ids(await resolve_cluster_opinions(5, cl_client))[0] == 12
 
-    def test_untyped_opinions_keep_a_stable_order(self):
-        client = make_client(cluster_opinions={5: [12, 10, 11]})
-        assert ids(run(resolve_cluster_opinions(5, client))) == [10, 11, 12]
+    async def test_untyped_opinions_keep_a_stable_order(self, cl_client):
+        serve(cl_client, cluster_opinions={5: [12, 10, 11]})
+        assert ids(await resolve_cluster_opinions(5, cl_client)) == [
+            10,
+            11,
+            12,
+        ]
 
-    def test_requests_only_the_fields_it_sorts_on(self):
-        client = make_client(cluster_opinions={5: [10]})
-        run(resolve_cluster_opinions(5, client))
-        client.opinions.list.assert_called_once_with(
+    async def test_requests_only_the_fields_it_sorts_on(self, cl_client):
+        serve(cl_client, cluster_opinions={5: [10]})
+        await resolve_cluster_opinions(5, cl_client)
+        cl_client.opinions.list.assert_called_once_with(
             cluster=5, fields=CLUSTER_OPINION_FIELDS
         )
 
-    def test_keeps_authorship_and_drops_empty_fields(self):
+    async def test_keeps_authorship_and_drops_empty_fields(self, cl_client):
         """Citizens United as the REST API returns it: `author_str` is
         set on the modern sub-opinions, `author_id` only on the legacy
         combined one, and `joined_by_str` is empty throughout."""
-        client = make_client(
+        serve(
+            cl_client,
             cluster_opinions={
                 1741: [
                     {
@@ -395,9 +343,9 @@ class TestResolveClusterOpinionIds:
                         "per_curiam": False,
                     },
                 ]
-            }
+            },
         )
-        assert run(resolve_cluster_opinions(1741, client)) == [
+        assert await resolve_cluster_opinions(1741, cl_client) == [
             {"id": 9413187, "type": "020lead", "author": "Kennedy"},
             {"id": 1741, "type": "010combined", "author_id": 1747},
         ]
@@ -449,14 +397,13 @@ class TestSummarizeOpinions:
 
 
 class TestReadDocumentClusterId:
-    def test_cluster_id_resolves_to_the_main_opinion(self):
-        tool = ReadDocumentTool()
-        client = make_client(
+    async def test_cluster_id_resolves_to_the_main_opinion(self, cl_client):
+        serve(
+            cl_client,
             opinion_texts={8678997: "securities text"},
             cluster_opinions={8695893: [8678997, 9000001]},
         )
-        with patch.object(ReadDocumentTool, "get_client", return_value=client):
-            result = run(tool.call({"cluster_id": 8695893}))
+        result = await ReadDocumentTool().call({"cluster_id": 8695893})
         assert result["cluster_id"] == 8695893
         assert result["opinion_id"] == 8678997
         assert result["cluster_opinions"] == [
@@ -465,19 +412,19 @@ class TestReadDocumentClusterId:
         ]
         assert result["text"] == "securities text"
 
-    def test_rejects_multiple_id_kinds(self):
+    async def test_rejects_multiple_id_kinds(self):
         with pytest.raises(ToolArgumentValidationError, match="exactly one"):
-            run(ReadDocumentTool().call({"opinion_id": 1, "cluster_id": 2}))
+            await ReadDocumentTool().call({"opinion_id": 1, "cluster_id": 2})
 
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["read_document"].validate_arguments({"cluster_id": 123})
 
-    def test_missing_opinion_in_cluster_mode_keeps_cluster_opinions(self):
-        tool = ReadDocumentTool()
-        client = make_client(cluster_opinions={5: [10, 11]})
-        client.opinions.get.side_effect = api_error(404)
-        with patch.object(ReadDocumentTool, "get_client", return_value=client):
-            result = run(tool.call({"cluster_id": 5}))
+    async def test_missing_opinion_in_cluster_mode_keeps_cluster_opinions(
+        self, cl_client
+    ):
+        serve(cl_client, cluster_opinions={5: [10, 11]})
+        cl_client.opinions.get.side_effect = api_error(404)
+        result = await ReadDocumentTool().call({"cluster_id": 5})
         assert result["cluster_id"] == 5
         assert result["opinion_id"] == 10
         assert result["error"] == "No opinion found with id 10."
@@ -491,56 +438,41 @@ class TestReadDocumentClusterId:
             (429, SentryExemptToolError),
         ],
     )
-    def test_other_api_errors_in_cluster_mode_raise(self, status, error):
-        tool = ReadDocumentTool()
-        client = make_client(cluster_opinions={5: [10, 11]})
-        client.opinions.get.side_effect = api_error(status)
-        with (
-            patch.object(ReadDocumentTool, "get_client", return_value=client),
-            pytest.raises(error),
-        ):
-            run(tool.run({"cluster_id": 5}))
+    async def test_other_api_errors_in_cluster_mode_raise(
+        self, cl_client, status, error
+    ):
+        serve(cl_client, cluster_opinions={5: [10, 11]})
+        cl_client.opinions.get.side_effect = api_error(status)
+        with pytest.raises(error):
+            await ReadDocumentTool().run({"cluster_id": 5})
 
-    def test_unexpected_errors_in_cluster_mode_raise(self):
-        tool = ReadDocumentTool()
-        client = make_client(cluster_opinions={5: [10, 11]})
-        client.opinions.get.side_effect = RuntimeError("bug")
-        with (
-            patch.object(ReadDocumentTool, "get_client", return_value=client),
-            pytest.raises(RuntimeError, match="bug"),
-        ):
-            run(tool.call({"cluster_id": 5}))
+    async def test_unexpected_errors_in_cluster_mode_raise(self, cl_client):
+        serve(cl_client, cluster_opinions={5: [10, 11]})
+        cl_client.opinions.get.side_effect = RuntimeError("bug")
+        with pytest.raises(RuntimeError, match="bug"):
+            await ReadDocumentTool().call({"cluster_id": 5})
 
 
 class TestSearchDocumentErrors:
-    def test_missing_document_is_reported_per_document(self):
-        tool = SearchDocumentTool()
-        client = make_client()
-
+    async def test_missing_document_is_reported_per_document(self, cl_client):
         async def opinions_get(document_id, fields=None):
             if document_id == 10:
                 raise api_error(404)
             return {"html_with_citations": "the securities act"}
 
-        client.opinions.get.side_effect = opinions_get
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(
-                tool.call({"opinion_id": [10, 11], "query": "securities"})
-            )
+        cl_client.opinions.get.side_effect = opinions_get
+        result = await SearchDocumentTool().call(
+            {"opinion_id": [10, 11], "query": "securities"}
+        )
         missing, found = result["results"]
         assert missing["error"] == "No opinion found with id 10."
         assert found["match_count"] == 1
 
-    def test_missing_recap_document_names_it(self):
-        tool = SearchDocumentTool()
-        client = make_client()
-        client.recap_documents.get.side_effect = api_error(404)
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(tool.call({"recap_document_id": 7, "query": "x"}))
+    async def test_missing_recap_document_names_it(self, cl_client):
+        cl_client.recap_documents.get.side_effect = api_error(404)
+        result = await SearchDocumentTool().call(
+            {"recap_document_id": 7, "query": "x"}
+        )
         assert result["error"] == "No RECAP document found with id 7."
 
     @pytest.mark.parametrize(
@@ -551,62 +483,47 @@ class TestSearchDocumentErrors:
             (429, SentryExemptToolError),
         ],
     )
-    def test_other_api_errors_raise(self, status, error):
-        tool = SearchDocumentTool()
-        client = make_client()
-        client.opinions.get.side_effect = api_error(status)
-        with (
-            patch.object(
-                SearchDocumentTool, "get_client", return_value=client
-            ),
-            pytest.raises(error),
-        ):
-            run(tool.run({"opinion_id": 10, "query": "x"}))
+    async def test_other_api_errors_raise(self, cl_client, status, error):
+        cl_client.opinions.get.side_effect = api_error(status)
+        with pytest.raises(error):
+            await SearchDocumentTool().run({"opinion_id": 10, "query": "x"})
 
 
 class TestSearchDocumentClusterId:
-    def test_searches_only_the_main_opinion(self):
+    async def test_searches_only_the_main_opinion(self, cl_client):
         """One cluster costs one search, not one per opinion — a
         fan-out would exhaust a free-tier rate limit in a single call
         and has no way to resume."""
-        tool = SearchDocumentTool()
-        client = make_client(
+        serve(
+            cl_client,
             opinion_texts={10: "alpha beta", 11: "gamma alpha"},
             cluster_opinions={5: [10, 11]},
         )
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(tool.call({"cluster_id": 5, "query": "alpha"}))
+        result = await SearchDocumentTool().call(
+            {"cluster_id": 5, "query": "alpha"}
+        )
         assert result["cluster_id"] == 5
         assert result["opinion_id"] == 10
         assert result["match_count"] == 1
         assert ids(result["cluster_opinions"]) == [10, 11]
         assert "results" not in result  # single result, not a list
 
-    def test_single_opinion_cluster_lists_only_itself(self):
-        tool = SearchDocumentTool()
-        client = make_client(
+    async def test_single_opinion_cluster_lists_only_itself(self, cl_client):
+        serve(
+            cl_client,
             opinion_texts={10: "alpha"},
             cluster_opinions={5: [10]},
         )
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(tool.call({"cluster_id": 5, "query": "alpha"}))
+        result = await SearchDocumentTool().call(
+            {"cluster_id": 5, "query": "alpha"}
+        )
         assert result["opinion_id"] == 10
         assert result["cluster_opinions"] == [{"id": 10}]
 
-    def test_empty_cluster_raises(self):
-        tool = SearchDocumentTool()
-        client = make_client(cluster_opinions={})
-        with (
-            patch.object(
-                SearchDocumentTool, "get_client", return_value=client
-            ),
-            pytest.raises(ValueError, match="no opinions"),
-        ):
-            run(tool.call({"cluster_id": 7, "query": "x"}))
+    async def test_empty_cluster_raises(self, cl_client):
+        serve(cl_client, cluster_opinions={})
+        with pytest.raises(ValueError, match="no opinions"):
+            await SearchDocumentTool().call({"cluster_id": 7, "query": "x"})
 
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["search_document"].validate_arguments(
@@ -620,21 +537,17 @@ class TestSearchDocumentClusterId:
                 {"cluster_id": [1, 2], "query": "x"}
             )
 
-    def test_opinion_id_list_still_searches_each(self):
-        tool = SearchDocumentTool()
-        client = make_client(opinion_texts={10: "alpha", 11: "alpha"})
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(tool.call({"opinion_id": [10, 11], "query": "alpha"}))
+    async def test_opinion_id_list_still_searches_each(self, cl_client):
+        serve(cl_client, opinion_texts={10: "alpha", 11: "alpha"})
+        result = await SearchDocumentTool().call(
+            {"opinion_id": [10, 11], "query": "alpha"}
+        )
         assert [r["opinion_id"] for r in result["results"]] == [10, 11]
 
-    def test_rejects_multiple_id_kinds(self):
+    async def test_rejects_multiple_id_kinds(self):
         with pytest.raises(ToolArgumentValidationError, match="exactly one"):
-            run(
-                SearchDocumentTool().call(
-                    {"opinion_id": 1, "cluster_id": 2, "query": "x"}
-                )
+            await SearchDocumentTool().call(
+                {"opinion_id": 1, "cluster_id": 2, "query": "x"}
             )
 
 
@@ -642,19 +555,15 @@ class TestDocumentToolOutputKeys:
     """Output ID keys echo the input parameter names (issue #274)."""
 
     @staticmethod
-    def recap_client(texts: dict[int, str]):
-        client = make_client()
-
+    def serve_recap(client, texts: dict[int, str]):
         async def recap_get(document_id, fields=None):
             return {"plain_text": texts.get(document_id, "")}
 
         client.recap_documents.get.side_effect = recap_get
-        return client
 
-    def test_read_document_opinion_id(self):
-        client = make_client(opinion_texts={10: "text"})
-        with patch.object(ReadDocumentTool, "get_client", return_value=client):
-            result = run(ReadDocumentTool().call({"opinion_id": 10}))
+    async def test_read_document_opinion_id(self, cl_client):
+        serve(cl_client, opinion_texts={10: "text"})
+        result = await ReadDocumentTool().call({"opinion_id": 10})
         assert list(result) == [
             "opinion_id",
             "text_source",
@@ -663,10 +572,9 @@ class TestDocumentToolOutputKeys:
         ]
         assert result["opinion_id"] == 10
 
-    def test_read_document_recap_document_id(self):
-        client = self.recap_client({20: "text"})
-        with patch.object(ReadDocumentTool, "get_client", return_value=client):
-            result = run(ReadDocumentTool().call({"recap_document_id": 20}))
+    async def test_read_document_recap_document_id(self, cl_client):
+        self.serve_recap(cl_client, {20: "text"})
+        result = await ReadDocumentTool().call({"recap_document_id": 20})
         assert list(result) == [
             "recap_document_id",
             "text_source",
@@ -675,12 +583,13 @@ class TestDocumentToolOutputKeys:
         ]
         assert result["recap_document_id"] == 20
 
-    def test_read_document_cluster_id(self):
-        client = make_client(
-            opinion_texts={10: "text"}, cluster_opinions={5: [10, 11]}
+    async def test_read_document_cluster_id(self, cl_client):
+        serve(
+            cl_client,
+            opinion_texts={10: "text"},
+            cluster_opinions={5: [10, 11]},
         )
-        with patch.object(ReadDocumentTool, "get_client", return_value=client):
-            result = run(ReadDocumentTool().call({"cluster_id": 5}))
+        result = await ReadDocumentTool().call({"cluster_id": 5})
         assert list(result) == [
             "cluster_id",
             "opinion_id",
@@ -692,57 +601,42 @@ class TestDocumentToolOutputKeys:
         assert result["cluster_id"] == 5
         assert result["opinion_id"] == 10
 
-    def test_search_document_opinion_id(self):
-        client = make_client(opinion_texts={10: "alpha"})
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(
-                SearchDocumentTool().call({"opinion_id": 10, "query": "alpha"})
-            )
+    async def test_search_document_opinion_id(self, cl_client):
+        serve(cl_client, opinion_texts={10: "alpha"})
+        result = await SearchDocumentTool().call(
+            {"opinion_id": 10, "query": "alpha"}
+        )
         assert list(result)[:2] == ["opinion_id", "query"]
         assert result["opinion_id"] == 10
 
-    def test_search_document_recap_document_id(self):
-        client = self.recap_client({20: "alpha"})
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(
-                SearchDocumentTool().call(
-                    {"recap_document_id": 20, "query": "alpha"}
-                )
-            )
+    async def test_search_document_recap_document_id(self, cl_client):
+        self.serve_recap(cl_client, {20: "alpha"})
+        result = await SearchDocumentTool().call(
+            {"recap_document_id": 20, "query": "alpha"}
+        )
         assert list(result)[:2] == ["recap_document_id", "query"]
         assert result["recap_document_id"] == 20
 
-    def test_search_document_cluster_id(self):
-        client = make_client(
-            opinion_texts={10: "alpha"}, cluster_opinions={5: [10, 11]}
+    async def test_search_document_cluster_id(self, cl_client):
+        serve(
+            cl_client,
+            opinion_texts={10: "alpha"},
+            cluster_opinions={5: [10, 11]},
         )
-        with patch.object(
-            SearchDocumentTool, "get_client", return_value=client
-        ):
-            result = run(
-                SearchDocumentTool().call({"cluster_id": 5, "query": "alpha"})
-            )
+        result = await SearchDocumentTool().call(
+            {"cluster_id": 5, "query": "alpha"}
+        )
         assert list(result)[:3] == ["cluster_id", "opinion_id", "query"]
         assert result["cluster_id"] == 5
         assert result["opinion_id"] == 10
         assert ids(result["cluster_opinions"]) == [10, 11]
 
-    def test_no_legacy_keys(self):
-        client = make_client(opinion_texts={10: "alpha"})
-        with (
-            patch.object(ReadDocumentTool, "get_client", return_value=client),
-            patch.object(
-                SearchDocumentTool, "get_client", return_value=client
-            ),
-        ):
-            read = run(ReadDocumentTool().call({"opinion_id": 10}))
-            search = run(
-                SearchDocumentTool().call({"opinion_id": 10, "query": "a"})
-            )
+    async def test_no_legacy_keys(self, cl_client):
+        serve(cl_client, opinion_texts={10: "alpha"})
+        read = await ReadDocumentTool().call({"opinion_id": 10})
+        search = await SearchDocumentTool().call(
+            {"opinion_id": 10, "query": "a"}
+        )
         for result in (read, search):
             assert not {
                 "doc_type",
@@ -753,53 +647,40 @@ class TestDocumentToolOutputKeys:
 
 
 class TestAnalyzeCitationsClusterId:
-    def test_no_text_error_mentions_cluster_id(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client()  # no opinion_texts: html_with_citations empty
-        with (
-            patch.object(
-                AnalyzeCitationsTool, "get_client", return_value=client
-            ),
-            pytest.raises(ValueError, match="cluster_id"),
-        ):
-            run(tool.call({"opinion_id": 1}))
+    async def test_no_text_error_mentions_cluster_id(self, cl_client):
+        serve(cl_client)  # no opinion_texts: html_with_citations empty
+        with pytest.raises(ValueError, match="cluster_id"):
+            await AnalyzeCitationsTool().call({"opinion_id": 1})
 
-    def test_no_text_error_for_a_cluster_names_its_other_opinions(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client(cluster_opinions={5: [10, 11]})
-        with (
-            patch.object(
-                AnalyzeCitationsTool, "get_client", return_value=client
-            ),
-            pytest.raises(
-                ValueError,
-                match=r"opinion 10 of cluster 5\. Its other opinions: 11",
-            ),
+    async def test_no_text_error_for_a_cluster_names_its_other_opinions(
+        self, cl_client
+    ):
+        serve(cl_client, cluster_opinions={5: [10, 11]})
+        with pytest.raises(
+            ValueError,
+            match=r"opinion 10 of cluster 5\. Its other opinions: 11",
         ):
-            run(tool.call({"cluster_id": 5}))
+            await AnalyzeCitationsTool().call({"cluster_id": 5})
 
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["analyze_citations"].validate_arguments({"cluster_id": 123})
 
-    def test_rejects_multiple_id_kinds(self):
+    async def test_rejects_multiple_id_kinds(self):
         with pytest.raises(ToolArgumentValidationError, match="exactly one"):
-            run(
-                AnalyzeCitationsTool().call({"opinion_id": 1, "cluster_id": 2})
+            await AnalyzeCitationsTool().call(
+                {"opinion_id": 1, "cluster_id": 2}
             )
 
-    def test_cluster_id_analyzes_the_main_opinion(self):
+    async def test_cluster_id_analyzes_the_main_opinion(self, cl_client):
         """A cluster id must reach the cluster's opinion, not the
         unrelated opinion that happens to share the integer."""
-        tool = AnalyzeCitationsTool()
-        client = make_client(
+        serve(
+            cl_client,
             opinion_texts={10: "no citations here"},
             cluster_opinions={5: [10, 11]},
         )
-        with patch.object(
-            AnalyzeCitationsTool, "get_client", return_value=client
-        ):
-            output = run(tool.call({"cluster_id": 5}))
-        client.opinions.get.assert_called_once_with(
+        output = await AnalyzeCitationsTool().call({"cluster_id": 5})
+        cl_client.opinions.get.assert_called_once_with(
             10, fields=["html_with_citations"]
         )
         [siblings, no_citations] = output["notes"]
@@ -807,16 +688,13 @@ class TestAnalyzeCitationsClusterId:
         assert "opinion_id: 11" in siblings
         assert no_citations == "No citations found."
 
-    def test_single_opinion_cluster_adds_no_note(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client(
+    async def test_single_opinion_cluster_adds_no_note(self, cl_client):
+        serve(
+            cl_client,
             opinion_texts={10: "no citations here"},
             cluster_opinions={5: [10]},
         )
-        with patch.object(
-            AnalyzeCitationsTool, "get_client", return_value=client
-        ):
-            output = run(tool.call({"cluster_id": 5}))
+        output = await AnalyzeCitationsTool().call({"cluster_id": 5})
         assert output == {
             "opinion_id": 10,
             "text_source": "html_with_citations",
@@ -824,10 +702,7 @@ class TestAnalyzeCitationsClusterId:
             "notes": ["No citations found."],
         }
 
-    def test_plain_text_opinions_are_not_cleaned(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client()
-
+    async def test_plain_text_opinions_are_not_cleaned(self, cl_client):
         async def opinions_get(document_id, fields=None):
             return (
                 {"plain_text": "a < b and c > d"}
@@ -835,49 +710,34 @@ class TestAnalyzeCitationsClusterId:
                 else {}
             )
 
-        client.opinions.get.side_effect = opinions_get
+        cl_client.opinions.get.side_effect = opinions_get
         analyze = AsyncMock(return_value={})
-        with (
-            patch.object(
-                AnalyzeCitationsTool, "get_client", return_value=client
-            ),
-            patch(
-                "courtlistener_mcp.tools.analyze_citations.analyze_text",
-                analyze,
-            ),
+        with patch(
+            "courtlistener_mcp.tools.analyze_citations.analyze_text", analyze
         ):
-            output = run(tool.call({"opinion_id": 10}))
+            output = await AnalyzeCitationsTool().call({"opinion_id": 10})
         assert output["text_source"] == "plain_text"
         assert analyze.call_args.args[0] == "a < b and c > d"
         assert analyze.call_args.kwargs["markup"] is False
 
-    def test_opinion_markup_is_reduced_to_its_text(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client(
+    async def test_opinion_markup_is_reduced_to_its_text(self, cl_client):
+        serve(
+            cl_client,
             opinion_texts={
                 10: (
                     "<p>Cite as: 597 U. S. ____ (2022)</p><p>See "
                     "<i>New York State Rifle &amp; Pistol Assn., Inc.</i> "
                     "v. <i>Bruen</i>, 597 U. S. ___ (2022).</p>"
                 )
-            }
+            },
         )
-        with patch.object(
-            AnalyzeCitationsTool, "get_client", return_value=client
-        ):
-            output = run(tool.call({"opinion_id": 10}))
+        output = await AnalyzeCitationsTool().call({"opinion_id": 10})
         assert [case.get("name_in_text") for case in output["cases"]] == [
             None,
             "Pistol Assn., Inc. v. Bruen",
         ]
 
-    def test_empty_cluster_raises(self):
-        tool = AnalyzeCitationsTool()
-        client = make_client(cluster_opinions={})
-        with (
-            patch.object(
-                AnalyzeCitationsTool, "get_client", return_value=client
-            ),
-            pytest.raises(ValueError, match="no opinions"),
-        ):
-            run(tool.call({"cluster_id": 5}))
+    async def test_empty_cluster_raises(self, cl_client):
+        serve(cl_client, cluster_opinions={})
+        with pytest.raises(ValueError, match="no opinions"):
+            await AnalyzeCitationsTool().call({"cluster_id": 5})

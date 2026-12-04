@@ -16,7 +16,7 @@ strict tool calling sends nulls, and tool bodies read optionals with
 rebuilt on every call (``search``'s schema costs ~17ms to build).
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from courtlistener.models import ENDPOINTS
@@ -34,6 +34,22 @@ ENDPOINT_ID_TOOLS = [
     "get_endpoint_item",
     "call_endpoint",
 ]
+
+
+@pytest.fixture
+def call_arguments(monkeypatch):
+    """Record the arguments ``run`` hands to a tool's ``call``."""
+    seen = {}
+
+    async def fake_call(self, arguments):
+        seen.update(arguments)
+        return {}
+
+    def capture(tool):
+        monkeypatch.setattr(type(tool), "call", fake_call)
+        return seen
+
+    return capture
 
 
 class TestToolSchemas:
@@ -238,16 +254,9 @@ class TestArgumentAliases:
         resolved = MCP_TOOLS["search"].resolve_argument_aliases(arguments)
         assert resolved == {"q": "privacy"}
 
-    @pytest.mark.asyncio
-    async def test_run_passes_renamed_arguments(self, monkeypatch):
+    async def test_run_passes_renamed_arguments(self, call_arguments):
         tool = MCP_TOOLS["search_document"]
-        seen = {}
-
-        async def fake_call(self, arguments):
-            seen.update(arguments)
-            return {}
-
-        monkeypatch.setattr(type(tool), "call", fake_call)
+        seen = call_arguments(tool)
         await tool.run({"opinion_id": 1, "q": "privacy"})
         assert seen == {"opinion_id": 1, "query": "privacy"}
 
@@ -345,16 +354,9 @@ class TestJsonEncodedArguments:
         decoded = MCP_TOOLS[tool].decode_json_arguments({name: raw})
         assert decoded[name] == raw
 
-    @pytest.mark.asyncio
-    async def test_run_passes_decoded_arguments(self, monkeypatch):
+    async def test_run_passes_decoded_arguments(self, call_arguments):
         tool = MCP_TOOLS["search"]
-        seen = {}
-
-        async def fake_call(self, arguments):
-            seen.update(arguments)
-            return {}
-
-        monkeypatch.setattr(type(tool), "call", fake_call)
+        seen = call_arguments(tool)
         await tool.run({"q": "test", "fields": '["caseName","dateFiled"]'})
         assert seen["fields"] == ["caseName", "dateFiled"]
 
@@ -465,39 +467,24 @@ class TestIntegralFloatArguments:
         )
         assert repr(coerced["query"]["id"]) == "5.0"
 
-    @pytest.mark.asyncio
-    async def test_run_passes_coerced_arguments(self, monkeypatch):
+    async def test_run_passes_coerced_arguments(self, call_arguments):
         tool = MCP_TOOLS["read_document"]
-        seen = {}
-
-        async def fake_call(self, arguments):
-            seen.update(arguments)
-            return {}
-
-        monkeypatch.setattr(type(tool), "call", fake_call)
+        seen = call_arguments(tool)
         await tool.run({"opinion_id": 217512.0, "chunk_index": "[1.0, 2]"})
         assert repr(seen) == repr(
             {"opinion_id": 217512, "chunk_index": [1, 2]}
         )
 
-    @pytest.mark.asyncio
-    async def test_read_document_slices_float_chunk_indexes(self):
-        tool = ReadDocumentTool()
-
+    async def test_read_document_slices_float_chunk_indexes(self, cl_client):
         async def fake_fetch(document_type, document_id, client):
             assert document_id == 217512 and type(document_id) is int
             return "a" * 100 + "b" * 100 + "c" * 50, "html_with_citations"
 
-        client = MagicMock()
-        client.__aenter__.return_value = client
-        with (
-            patch.object(ReadDocumentTool, "get_client", return_value=client),
-            patch(
-                "courtlistener_mcp.tools.read_document.fetch_document_text",
-                fake_fetch,
-            ),
+        with patch(
+            "courtlistener_mcp.tools.read_document.fetch_document_text",
+            fake_fetch,
         ):
-            result = await tool.run(
+            result = await ReadDocumentTool().run(
                 {
                     "opinion_id": 217512.0,
                     "chunk_index": [1.0, 2.0, 99],

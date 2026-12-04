@@ -91,7 +91,6 @@ class TestGetChoices:
             in schema["properties"]["field_name"]["description"]
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("field_name", sorted(LONG_CHOICE_FIELDS))
     async def test_returns_the_full_list(self, field_name):
         result = await MCP_TOOLS["get_choices"].call(
@@ -101,7 +100,6 @@ class TestGetChoices:
         assert len(result["choices"]) > LONG_CHOICE_THRESHOLD
         assert {"value", "display_name"} <= set(result["choices"][0])
 
-    @pytest.mark.asyncio
     async def test_court_includes_scotus(self):
         result = await MCP_TOOLS["get_choices"].call({"field_name": "court"})
         assert "scotus" in {c["value"] for c in result["choices"]}
@@ -131,7 +129,6 @@ class TestSchemasEnumerateInline:
         assert 'field_name="court"' in desc
         assert "endpoint_id" not in desc
 
-    @pytest.mark.asyncio
     async def test_short_lists_are_enumerated_in_full(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "clusters"}
@@ -150,7 +147,6 @@ class TestSchemasEnumerateInline:
             '{"value":"b","display_name":"B"}]'
         )
 
-    @pytest.mark.asyncio
     async def test_fields_lists_are_never_truncated(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "dockets"}
@@ -160,7 +156,6 @@ class TestSchemasEnumerateInline:
         assert "get_choices" not in desc
         assert '"value":"docket_number_core"' in desc
 
-    @pytest.mark.asyncio
     async def test_long_lists_in_endpoint_schemas_point_at_get_choices(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "dockets"}

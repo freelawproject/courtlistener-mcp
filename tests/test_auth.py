@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from courtlistener.settings import get_api_base_url
-from fastmcp.server.auth.auth import AccessToken
 from key_value.aio.stores.memory import MemoryStore
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -25,14 +24,13 @@ from courtlistener_mcp.auth.verifiers import (
     cache_ttl,
 )
 from courtlistener_mcp.session import (
-    InMemorySession,
-    RedisSession,
     get_session,
     hmac_hex,
     set_session,
 )
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import NO_CLIENT_ID, UNKNOWN_CLIENT_ID, TokenKind
+from tests.helpers import access_token, redis_session
 
 
 def run(coro):
@@ -48,20 +46,15 @@ class TestMCPToolGetClient:
 
         return MCP_TOOLS["get_counts"]
 
-    def _verified(self, token, **claims):
-        access_token = MagicMock()
-        access_token.token = token
-        access_token.claims = {"user_hash": "uh", **claims}
-        return access_token
+    def _verified(self, token, kind=None):
+        return access_token(kind, token=token, user_hash="uh")
 
     def test_oauth_bearer_when_access_token_present(self):
         """With a FastMCP AccessToken available, use Bearer auth."""
         tool = self._get_tool()
         with patch(
             "courtlistener_mcp.tools.base.get_access_token",
-            return_value=self._verified(
-                "oauth-jwt", token_kind=TokenKind.OAUTH
-            ),
+            return_value=self._verified("oauth-jwt", TokenKind.OAUTH),
         ):
             cl = tool.get_client()
         assert cl.access_token == "oauth-jwt"
@@ -73,9 +66,7 @@ class TestMCPToolGetClient:
         tool = self._get_tool()
         with patch(
             "courtlistener_mcp.tools.base.get_access_token",
-            return_value=self._verified(
-                "cl-api-token", token_kind=TokenKind.API
-            ),
+            return_value=self._verified("cl-api-token", TokenKind.API),
         ):
             cl = tool.get_client()
         assert cl.api_token == "cl-api-token"
@@ -389,10 +380,8 @@ class TestCachedTokenVerifier:
     kind, and otherwise asks CourtListener and caches the answer."""
 
     @pytest.fixture(autouse=True)
-    def fresh_session(self):
-        set_session(InMemorySession())
-        yield
-        set_session(None)
+    def fresh_session(self, memory_session):
+        pass
 
     def test_verifies_and_caches_on_a_miss(self):
         verify = AsyncMock(return_value={"user_hash": "uh"})
@@ -510,12 +499,12 @@ class TestCachedTokenVerifier:
         failures read as misses and skip writes — so the verifier
         itself carries no guards and verification runs uncached."""
         down = RedisConnectionError("redis down")
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(
-            get=AsyncMock(side_effect=down),
-            set=AsyncMock(side_effect=down),
+        set_session(
+            redis_session(
+                get=AsyncMock(side_effect=down),
+                set=AsyncMock(side_effect=down),
+            )
         )
-        set_session(session)
         with patch(
             "courtlistener_mcp.auth.verifiers.OAuthTokenVerifier.check",
             new=AsyncMock(return_value={"user_hash": "uh"}),
@@ -662,23 +651,18 @@ class TestUserKey:
     def test_reads_claim_from_oauth_context(self):
         from courtlistener_mcp.session import user_key
 
-        fake_token = MagicMock()
-        fake_token.claims = {"user_hash": "claim-derived-hash"}
         with patch(
             "courtlistener_mcp.session.get_access_token",
-            return_value=fake_token,
+            return_value=access_token(None, user_hash="claim-derived-hash"),
         ):
             assert user_key() == "claim-derived-hash"
 
     def test_hashes_the_access_token_without_a_claim(self):
         from courtlistener_mcp.session import hmac_hex, user_key
 
-        fake_token = MagicMock()
-        fake_token.token = "bare-jwt"
-        fake_token.claims = {}
         with patch(
             "courtlistener_mcp.session.get_access_token",
-            return_value=fake_token,
+            return_value=access_token(None, token="bare-jwt"),
         ):
             assert user_key() == hmac_hex("bare-jwt")
 
@@ -767,11 +751,9 @@ class TestCourtListenerAuthBackend:
         )
 
     def _accepted(self):
-        token = MagicMock()
-        token.scopes = ["openid", "api"]
-        token.expires_at = None
-        token.client_id = "courtlistener-mcp"
-        return token
+        return access_token(
+            scopes=["openid", "api"], client_id="courtlistener-mcp"
+        )
 
     def test_token_scheme_goes_to_the_api_verifier(self):
         backend, (proxy, api) = self._backend(api=self._accepted())
@@ -935,11 +917,12 @@ class TestCourtListenerOAuthProxy:
         anything else keyed by client can see it."""
         proxy = _auth_provider()
         proxy.get_routes(mcp_path="/")  # builds the JWT issuer
-        upstream = AccessToken(
+        upstream = access_token(
             token="cl-token",
             client_id="mcp-upstream-app",
             scopes=["api", "wiki"],
-            claims={"user_hash": "uh", "token_kind": "oauth", "cached": False},
+            user_hash="uh",
+            cached=False,
         )
         with (
             patch(
@@ -964,11 +947,12 @@ class TestCourtListenerOAuthProxy:
     def test_an_issued_token_it_cannot_reread_has_an_unknown_client(self):
         proxy = _auth_provider()
         proxy.get_routes(mcp_path="/")  # builds the JWT issuer
-        upstream = AccessToken(
+        upstream = access_token(
             token="cl-token",
             client_id="mcp-upstream-app",
             scopes=["api"],
-            claims={"user_hash": "uh", "token_kind": "oauth", "cached": False},
+            user_hash="uh",
+            cached=False,
         )
         with (
             patch(
@@ -1063,10 +1047,8 @@ class TestAuthOverHttp:
     survive the whole chain, not just our backend in isolation."""
 
     @pytest.fixture(autouse=True)
-    def fresh_session(self):
-        set_session(InMemorySession())
-        yield
-        set_session(None)
+    def fresh_session(self, memory_session):
+        pass
 
     def _app(self):
         from starlette.testclient import TestClient
@@ -1101,12 +1083,7 @@ class TestAuthOverHttp:
             )
 
     def _patch_verifiers(self, *, oauth_ok, api_ok):
-        bearer = AccessToken(
-            token="oauth-jwt",
-            client_id="c",
-            scopes=["api"],
-            claims={"user_hash": "uh", "token_kind": "oauth", "cached": False},
-        )
+        bearer = access_token(token="oauth-jwt", user_hash="uh", cached=False)
         return (
             patch(
                 "courtlistener_mcp.auth.proxy.CourtListenerOAuthProxy.verify_token",
