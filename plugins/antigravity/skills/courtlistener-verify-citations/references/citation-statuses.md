@@ -7,7 +7,7 @@ Each entry in the `cases` list of the JSON result has a `status`.
 | `status` | Meaning | What to do |
 | --- | --- | --- |
 | `found` | The citation resolves to a case on CourtListener. | Report as verified, with the `case_name`, `date_filed`, and a link built from `cluster_id`. |
-| `found` with `name_in_text` | The reporter citation is real, but the case name in the text (`name_in_text`) differs significantly from the case at that citation (`case_name`). A note warns about these. | Flag as a likely wrong or fabricated citation. Show both names. |
+| `found` with `name_in_text` | The reporter citation is real, but the case name in the text (`name_in_text`) differs significantly from the case at that citation (`case_name`). A note points these out. | Flag it and show both names. Often the citation is wrong or mixed up, but CourtListener's name can be incomplete or differ from the opinion's caption, so don't call it fabricated on the name alone. |
 | `not_found` | No case at that citation on CourtListener. This also happens to real cases whose citation CourtListener doesn't list. | Search for the case once by distinctive words from its name. Report as "not found on CourtListener", not as "fake", unless the follow-up also finds nothing and the user understands the limit. |
 | `ambiguous` | The citation matches more than one case, listed in `candidates`. | Use the case name or year in the text to pick the right one. If you can't, list the candidates. |
 | `invalid` | The citation could not be parsed. | Show the text as written and ask the user to check the format. |

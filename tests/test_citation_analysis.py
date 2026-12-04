@@ -468,9 +468,10 @@ class TestAnalysisResult:
         notes = analysis_result("abc123", job, EXTRACTION)["notes"]
         assert any(note.startswith("error:") for note in notes)
 
-    def test_warns_about_name_mismatches(self):
+    def test_notes_name_mismatches_as_facts(self):
         """Issue #122: a note must count citations whose verified case
-        name disagrees with the input name."""
+        name disagrees with the input name. Issue #13: it states the
+        mismatch without calling the citation hallucinated."""
         job = CitationJob(
             unique_citations=["427 U.S. 97"],
             input_case_names={"427 U.S. 97": "Case0 v. Other0"},
@@ -487,7 +488,11 @@ class TestAnalysisResult:
             },
         )
         notes = analysis_result("abc123", job, EXTRACTION)["notes"]
-        assert any(note.startswith("WARNING: 1 citation") for note in notes)
+        assert any(
+            note.startswith("name_in_text: for 1 citation(s)")
+            for note in notes
+        )
+        assert not any("hallucinat" in note.lower() for note in notes)
 
 
 EXTRACT_TEXT = (
@@ -557,7 +562,7 @@ class TestExtraction:
         assert result["counts"]["case_citations"] == 2
         assert result["counts"]["pending"] == 0
         assert "notes" not in result or not any(
-            "WARNING" in note for note in result["notes"]
+            note.startswith("name_in_text:") for note in result["notes"]
         )
         assert [
             (case["citation"], case["name_in_text"], case["status"])

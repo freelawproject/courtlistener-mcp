@@ -279,11 +279,9 @@ def case_notes(cases: list[dict]) -> list[str]:
     mismatches = sum(1 for case in cases if "name_similarity" in case)
     if mismatches:
         notes.append(
-            f"WARNING: {mismatches} citation(s) matched by reporter but "
-            "the case name in the text (name_in_text) differs "
-            "significantly from the matched case's (name_similarity "
-            f"below {CASE_NAME_MATCH_THRESHOLD}). Possible hallucinated "
-            "citations."
+            f"name_in_text: for {mismatches} citation(s), the case name in "
+            "the text differs from CourtListener's case_name "
+            f"(name_similarity below {CASE_NAME_MATCH_THRESHOLD})."
         )
     if any("cluster_id" in case or "candidates" in case for case in cases):
         notes.append(
