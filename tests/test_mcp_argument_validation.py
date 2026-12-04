@@ -505,6 +505,6 @@ class TestIntegralFloatArguments:
                 }
             )
         text = result.content[0].text
-        assert '"text": "' + "b" * 100 + '"' in text
-        assert '"text": "' + "c" * 50 + '"' in text
+        assert '"text":"' + "b" * 100 + '"' in text
+        assert '"text":"' + "c" * 50 + '"' in text
         assert "chunk_index 99 is past the end" in text

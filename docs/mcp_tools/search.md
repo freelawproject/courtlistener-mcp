@@ -5,7 +5,7 @@
 **Search**
 
 - **Source:** `courtlistener_mcp/tools/search.py`
-- **Estimated definition size:** ~3375 tokens (description ~46, input schema ~3255; cl100k_base)
+- **Estimated definition size:** ~2904 tokens (description ~46, input schema ~2784; cl100k_base)
 - **Parameters:** 46 (0 required)
 - **Raw input schema:** [`search.inputs.json`](./search.inputs.json)
 

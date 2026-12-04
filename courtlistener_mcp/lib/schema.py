@@ -111,7 +111,9 @@ def prepare_choices_str(
             f"Use the `get_choices` tool with "
             f'field_name="{field_name}" to see all choices.'
         )
-    return "Valid choices:\n\n" + json.dumps(choices, indent=2)
+    return "Valid choices:\n\n" + json.dumps(
+        choices, ensure_ascii=False, separators=(",", ":")
+    )
 
 
 def strip_schema_keys(node, keys):
