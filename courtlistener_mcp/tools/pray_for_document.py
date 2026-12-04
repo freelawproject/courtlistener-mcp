@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from courtlistener.exceptions import CourtListenerAPIError
 from mcp.types import ToolAnnotations
 
@@ -32,6 +34,10 @@ class PrayForDocumentTool(MCPTool):
         idempotent_hint=False,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {
+        400: "Could not pray for RECAP document {recap_document_id}: {detail}",
+        404: "No RECAP document found with id {recap_document_id}.",
+    }
 
     def get_input_schema(self) -> dict:
         return {
@@ -50,44 +56,32 @@ class PrayForDocumentTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> dict | str:
+    async def call(self, arguments: dict) -> dict:
         recap_document_id = arguments["recap_document_id"]
 
         async with self.get_client() as client:
-            try:
-                document = await client.recap_documents.get(
-                    recap_document_id, fields=DOCUMENT_FIELDS
-                )
-            except CourtListenerAPIError as e:
-                if e.status_code == 404:
-                    return (
-                        f"No RECAP document found with id {recap_document_id}."
-                    )
-                raise
+            document = await client.recap_documents.get(
+                recap_document_id, fields=DOCUMENT_FIELDS
+            )
 
             if document.get("is_available"):
-                return (
-                    f"RECAP document {recap_document_id} is already "
-                    "available on CourtListener, so no prayer is needed. "
-                    "Use `read_document` with "
+                return {
+                    "message": f"RECAP document {recap_document_id} is "
+                    "already available on CourtListener, so no prayer is "
+                    "needed. Use `read_document` with "
                     f"recap_document_id={recap_document_id} to read it."
-                )
+                }
 
             try:
                 prayer = await client.prayers.create(recap_document_id)
             except CourtListenerAPIError as e:
-                if e.status_code != 400:
-                    raise
-                if "unique set" in str(e.detail):
-                    return (
-                        f"You are already praying for RECAP document "
-                        f"{recap_document_id}. You will be emailed when it "
-                        "becomes available."
-                    )
-                return (
-                    f"Could not pray for RECAP document {recap_document_id}: "
-                    f"{e.detail}"
-                )
+                if e.status_code == 400 and "unique set" in str(e.detail):
+                    return {
+                        "message": "You are already praying for RECAP "
+                        f"document {recap_document_id}. You will be emailed "
+                        "when it becomes available."
+                    }
+                raise
 
             return {
                 **prayer,

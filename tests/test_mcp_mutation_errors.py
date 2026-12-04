@@ -3,10 +3,11 @@
 Covers the regression in issue #120: ``delete_search_alert``,
 ``subscribe_to_docket_alert`` and ``create_search_alert`` previously
 leaked raw ``HTTP 4xx: {...}`` strings (Django internals) to MCP
-clients. They now catch the well-defined client-error cases and
-return clean messages, while still bubbling genuine server errors.
+clients. They now return clean messages for the well-defined
+client-error cases, while still bubbling genuine server errors.
 """
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -24,6 +25,12 @@ def _api_error(status_code: int, detail) -> CourtListenerAPIError:
     response = MagicMock(spec=httpx.Response)
     response.status_code = status_code
     return CourtListenerAPIError(status_code, detail, response)
+
+
+async def _result(tool, arguments: dict) -> dict:
+    """What *tool* returns through ``run``, decoded."""
+    result = await tool.run(arguments)
+    return json.loads(result.content[0].text)
 
 
 def _client_cm(client):
@@ -47,9 +54,9 @@ class TestDeleteSearchAlertErrors:
             type(tool), "get_client", lambda self: _client_cm(client)
         )
 
-        result = await tool.call({"id": 99999999})
+        result = await _result(tool, {"id": 99999999})
 
-        assert result == "No alert found with id 99999999."
+        assert result == {"error": "No alert found with id 99999999."}
 
     @pytest.mark.asyncio
     async def test_server_error_still_raises(self, monkeypatch):
@@ -75,7 +82,7 @@ class TestDeleteSearchAlertErrors:
 
         result = await tool.call({"id": 42})
 
-        assert result == "Deleted search alert 42."
+        assert result == {"message": "Deleted search alert 42."}
 
 
 class TestSubscribeToDocketAlertErrors:
@@ -113,12 +120,11 @@ class TestSubscribeToDocketAlertErrors:
             type(tool), "get_client", lambda self: _client_cm(client)
         )
 
-        result = await tool.call({"docket": 1})
+        result = await _result(tool, {"docket": 1})
 
-        assert isinstance(result, str)
-        assert result.startswith("Could not subscribe to docket 1:")
+        assert result["error"].startswith("Could not subscribe to docket 1:")
         # Importantly: no "HTTP 400" prefix leak.
-        assert "HTTP 400" not in result
+        assert "HTTP 400" not in result["error"]
 
     @pytest.mark.asyncio
     async def test_server_error_still_raises(self, monkeypatch):
@@ -160,13 +166,12 @@ class TestCreateSearchAlertErrors:
             type(tool), "get_client", lambda self: _client_cm(client)
         )
 
-        result = await tool.call(
-            {"name": "x", "query": "q=foo", "rate": "off"},
+        result = await _result(
+            tool, {"name": "x", "query": "q=foo", "rate": "off"}
         )
 
-        assert isinstance(result, str)
-        assert result.startswith("Could not create search alert:")
-        assert "HTTP 400" not in result
+        assert result["error"].startswith("Could not create search alert:")
+        assert "HTTP 400" not in result["error"]
 
     @pytest.mark.asyncio
     async def test_server_error_still_raises(self, monkeypatch):

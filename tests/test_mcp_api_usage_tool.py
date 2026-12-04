@@ -2,8 +2,11 @@
 
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
+from courtlistener.exceptions import CourtListenerAPIError
 
+from courtlistener_mcp.exceptions import SentryExemptToolError
 from courtlistener_mcp.tools.get_api_usage import (
     GetApiUsageTool,
     summarize_main_quota,
@@ -93,6 +96,21 @@ class TestGetApiUsage:
 
         assert list(result["current_usage"]) == ["future"]
         assert result["summary"].startswith("No main API quota")
+
+    async def test_rate_limit_does_not_point_at_itself(self, monkeypatch):
+        response = MagicMock(spec=httpx.Response)
+        response.status_code = 429
+        tool = _tool(monkeypatch)
+        client = tool.get_client().__aenter__.return_value
+        client.api_usage.get.side_effect = CourtListenerAPIError(
+            429, {"detail": "Request was throttled."}, response
+        )
+
+        with pytest.raises(SentryExemptToolError) as excinfo:
+            await tool.run({})
+
+        assert "get_api_usage" not in str(excinfo.value)
+        assert "Rate limit exceeded" in str(excinfo.value)
 
 
 class TestInputSchema:

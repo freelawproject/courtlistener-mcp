@@ -1,5 +1,6 @@
 """Tests for the pray_for_document and withdraw_prayer MCP tools."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -36,6 +37,12 @@ def _client_cm(client):
 async def _aiter(items):
     for item in items:
         yield item
+
+
+async def _result(tool, arguments: dict) -> dict:
+    """What *tool* returns through ``run``, decoded."""
+    result = await tool.run(arguments)
+    return json.loads(result.content[0].text)
 
 
 def _pray_tool(monkeypatch, document=UNAVAILABLE, create=PRAYER):
@@ -87,18 +94,41 @@ class TestPrayForDocument:
         result = await tool.call({"recap_document_id": 112})
 
         client.prayers.create.assert_not_awaited()
-        assert "already available" in result
-        assert "read_document" in result
+        assert "already available" in result["message"]
+        assert "read_document" in result["message"]
 
     async def test_missing_document_returns_clean_message(self, monkeypatch):
         tool, client = _pray_tool(
             monkeypatch, document=_api_error(404, {"detail": "Not found."})
         )
 
-        result = await tool.call({"recap_document_id": 1})
+        result = await _result(tool, {"recap_document_id": 1})
 
         client.prayers.create.assert_not_awaited()
-        assert result == "No RECAP document found with id 1."
+        assert result == {"error": "No RECAP document found with id 1."}
+
+    async def test_document_gone_when_praying(self, monkeypatch):
+        tool, _ = _pray_tool(
+            monkeypatch, create=_api_error(404, {"detail": "Not found."})
+        )
+
+        result = await _result(tool, {"recap_document_id": 112})
+
+        assert result == {"error": "No RECAP document found with id 112."}
+
+    async def test_bad_document_lookup_returns_clean_message(
+        self, monkeypatch
+    ):
+        tool, client = _pray_tool(
+            monkeypatch, document=_api_error(400, {"detail": "Bad id."})
+        )
+
+        result = await _result(tool, {"recap_document_id": 112})
+
+        client.prayers.create.assert_not_awaited()
+        assert result["error"].startswith(
+            "Could not pray for RECAP document 112:"
+        )
 
     async def test_duplicate_returns_already_praying(self, monkeypatch):
         detail = {
@@ -110,8 +140,9 @@ class TestPrayForDocument:
 
         result = await tool.call({"recap_document_id": 112})
 
-        assert result.startswith("You are already praying for RECAP document")
-        assert "HTTP 400" not in result
+        assert result["message"].startswith(
+            "You are already praying for RECAP document"
+        )
 
     async def test_quota_400_returns_clean_message(self, monkeypatch):
         detail = {
@@ -122,11 +153,13 @@ class TestPrayForDocument:
         }
         tool, _ = _pray_tool(monkeypatch, create=_api_error(400, detail))
 
-        result = await tool.call({"recap_document_id": 112})
+        result = await _result(tool, {"recap_document_id": 112})
 
-        assert result.startswith("Could not pray for RECAP document 112:")
-        assert "maximum number of prayers" in result
-        assert "HTTP 400" not in result
+        assert result["error"].startswith(
+            "Could not pray for RECAP document 112:"
+        )
+        assert "maximum number of prayers" in result["error"]
+        assert "HTTP 400" not in result["error"]
 
     async def test_server_error_still_raises(self, monkeypatch):
         tool, _ = _pray_tool(monkeypatch, create=_api_error(500, "boom"))
@@ -163,7 +196,7 @@ class TestWithdrawPrayer:
 
         client.prayers.list.assert_called_once_with(recap_document=112)
         client.prayers.delete.assert_awaited_once_with(7)
-        assert result == "Withdrew prayer for RECAP document 112."
+        assert result == {"message": "Withdrew prayer for RECAP document 112."}
 
     async def test_no_prayer_returns_clean_message(self, monkeypatch):
         tool, client = _withdraw_tool(monkeypatch, [])
@@ -171,4 +204,6 @@ class TestWithdrawPrayer:
         result = await tool.call({"recap_document_id": 112})
 
         client.prayers.delete.assert_not_awaited()
-        assert result == "No pending prayer found for RECAP document 112."
+        assert result == {
+            "message": "No pending prayer found for RECAP document 112."
+        }
