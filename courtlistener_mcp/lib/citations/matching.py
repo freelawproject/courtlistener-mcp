@@ -8,8 +8,8 @@ from difflib import SequenceMatcher
 
 from eyecite.utils import DISALLOWED_NAMES
 
-# Similarity below this is flagged as a possible hallucinated citation
-# (volume+reporter+page match, but the case name does not).
+# Similarity below which the text's case name is shown next to
+# CourtListener's (volume, reporter and page match, but the name does not).
 CASE_NAME_MATCH_THRESHOLD = 0.8
 
 

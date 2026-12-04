@@ -50,7 +50,7 @@ async def analyze_text(
     if not cites:
         return no_citations(notes)
 
-    job = CitationJob.from_resolutions(resolutions)
+    job = CitationJob.from_resolutions(resolutions, cites)
     rate_limit_detail = await job.verify_next_batch(client)
 
     analysis_id = make_id()

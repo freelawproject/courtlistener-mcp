@@ -16,9 +16,10 @@ class AnalyzeCitationsTool(MCPTool):
     CourtListener.
 
     Finds every citation and checks each case citation against
-    CourtListener's case law. It flags citations whose case name doesn't
-    match the case found, which can mean a hallucinated or mistaken
-    citation. Returns JSON whose notes explain the statuses and flags
+    CourtListener's case law. It shows the text's case name next to
+    CourtListener's when they differ, and which citations the text gives
+    together for one case, so a case found through only one of them is
+    visible. Returns JSON whose notes explain the statuses and fields
     present. In ``counts``, ``case_citations`` are the distinct
     ``volume reporter page`` citations (a slip opinion cited without a
     page counts once per case name) and ``clusters`` the distinct
