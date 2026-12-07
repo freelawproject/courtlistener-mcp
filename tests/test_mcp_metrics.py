@@ -25,7 +25,10 @@ from courtlistener_mcp.metrics import (
     render_metrics,
     tool_calls_total,
 )
-from courtlistener_mcp.server.main import create_mcp_server
+from courtlistener_mcp.server.main import (
+    CountClientDisconnects,
+    create_mcp_server,
+)
 from courtlistener_mcp.session import set_session, utc_today
 from tests.helpers import (
     access_token,
@@ -202,6 +205,60 @@ class TestToolCallCredentialLabel:
         marking_session.mark_active.assert_awaited_once_with(
             "u", "oauth", utc_today()
         )
+
+
+def _disconnects(path: str) -> float:
+    return (
+        REGISTRY.get_sample_value(
+            "mcp_client_disconnects_total", {"path": path}
+        )
+        or 0.0
+    )
+
+
+class TestClientDisconnectCounter:
+    async def _call(self, path: str, *messages: dict) -> None:
+        received = iter(messages)
+
+        async def receive():
+            return next(received)
+
+        async def app(scope, receive, send):
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        await CountClientDisconnects(app)(
+            {"type": "http", "path": path}, receive, AsyncMock()
+        )
+
+    async def test_counts_a_hang_up_before_the_body_by_path(self):
+        before = _disconnects("/token")
+        await self._call(
+            "/token",
+            {"type": "http.request", "body": b"{", "more_body": True},
+            {"type": "http.disconnect"},
+        )
+        assert _disconnects("/token") == before + 1
+
+    async def test_unknown_paths_count_as_other(self):
+        before = _disconnects("other")
+        await self._call("/wp-login.php", {"type": "http.disconnect"})
+        assert _disconnects("other") == before + 1
+        assert (
+            REGISTRY.get_sample_value(
+                "mcp_client_disconnects_total", {"path": "/wp-login.php"}
+            )
+            is None
+        )
+
+    async def test_a_hang_up_after_the_body_is_not_counted(self):
+        before = _disconnects("/")
+        await self._call(
+            "/",
+            {"type": "http.request", "body": b"{}", "more_body": False},
+            {"type": "http.disconnect"},
+        )
+        assert _disconnects("/") == before
 
 
 class TestMetricsRoute:

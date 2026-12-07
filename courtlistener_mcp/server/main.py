@@ -16,7 +16,7 @@ from starlette.responses import (
     PlainTextResponse,
     Response,
 )
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from courtlistener_mcp.auth.proxy import (
     CourtListenerOAuthProxy,
@@ -28,7 +28,10 @@ from courtlistener_mcp.auth.store import (
     postgres_connect,
 )
 from courtlistener_mcp.lib.web import asset_path, data_uri, render
-from courtlistener_mcp.metrics import render_metrics
+from courtlistener_mcp.metrics import (
+    count_client_disconnect,
+    render_metrics,
+)
 from courtlistener_mcp.server.middleware import WikiToolAccess
 from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import RedisSession, get_session
@@ -171,12 +174,40 @@ class McpPathAlias:
         await self.app(scope, receive, send)
 
 
+class CountClientDisconnects:
+    """Count requests whose client hung up before their body was read."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(
+        self, scope: Scope, receive: Receive, send: Send
+    ) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        body_read = False
+
+        async def watched_receive() -> Message:
+            nonlocal body_read
+            message = await receive()
+            if message["type"] == "http.request":
+                body_read = not message.get("more_body", False)
+            elif message["type"] == "http.disconnect" and not body_read:
+                body_read = True
+                count_client_disconnect(scope["path"])
+            return message
+
+        await self.app(scope, watched_receive, send)
+
+
 def create_http_app():
     if settings.redis_url is None:
         raise ValueError("REDIS_URL is required for HTTP mode")
     mcp = create_mcp_server(auth=create_auth_provider())
     middleware = [
         Middleware(McpPathAlias),
+        Middleware(CountClientDisconnects),
         Middleware(
             CORSMiddleware,
             allow_origins=["*"],

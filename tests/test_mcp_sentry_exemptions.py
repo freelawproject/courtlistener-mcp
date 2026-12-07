@@ -20,6 +20,7 @@ from courtlistener.models.generated.endpoints.opinion_search import (
 )
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 from courtlistener_mcp.exceptions import (
     SentryExemptToolError,
@@ -180,6 +181,11 @@ class TestBeforeSend:
     def test_drops_exempt_errors(self):
         event = {"event_id": "abc"}
         hint = self._hint_for(SentryExemptToolError("Rate limit exceeded"))
+        assert before_send(event, hint) is None
+
+    def test_drops_client_disconnects(self):
+        event = {"event_id": "abc"}
+        hint = self._hint_for(ClientDisconnect())
         assert before_send(event, hint) is None
 
     def test_keeps_plain_tool_errors(self):
