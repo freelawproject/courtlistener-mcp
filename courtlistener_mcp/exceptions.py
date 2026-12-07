@@ -77,10 +77,15 @@ class MissingDataError(Exception):
 
 
 class WikiAPIError(Exception):
-    """The wiki's API answered with an error, or could not be reached.
+    """A wiki request failed: the wiki's API answered with an error, or
+    the request didn't get an answer. The wiki edit tools also report an
+    outage of the server's own session store this way.
 
-    ``status`` is the HTTP status, or ``"connection"``; ``code`` is the
-    wiki's own error code, such as ``"locked"``, when it gave one.
+    ``status`` is the HTTP status, or one of ``"unreachable"`` (nothing
+    was sent), ``"connection"`` (the request failed partway, so a write
+    may have landed), ``"bad_response"`` (a success the server couldn't
+    read) and ``"store"`` (the session store). ``code`` is the wiki's own
+    error code, such as ``"locked"``, when it gave one.
     """
 
     def __init__(
@@ -131,7 +136,7 @@ def before_send(event, hint):
     - ValidationErrors tagged by model, fields, and kind.
     - UnauthorizedToolErrors tagged by tool.
     - UpstreamCourtListenerErrors keyed by status, tagged by tool and status.
-    - WikiToolErrors likewise.
+    - WikiToolErrors likewise, apart from session store outages.
     - SessionDataNotFoundErrors tagged by tool and field.
     """
     # Message-only: always a duplicate of an exception event grouped below.
@@ -166,6 +171,10 @@ def before_send(event, hint):
                 "upstream_status": exc.status,
             }
         )
+    elif isinstance(exc, WikiToolError) and exc.status == "store":
+        # The server's own session store, not the wiki.
+        event["fingerprint"] = ["session-store"]
+        event.setdefault("tags", {}).update({"tool": exc.tool_name})
     elif isinstance(exc, WikiToolError):
         event["fingerprint"] = ["wiki", exc.status]
         event.setdefault("tags", {}).update(
@@ -192,4 +201,24 @@ def before_send(event, hint):
                 "error_kind": ",".join(validation_error_kinds(exc)),
             }
         )
+    return event
+
+
+# Tool arguments Sentry's MCP integration records on spans that may hold
+# private wiki content, or a live confirmation token.
+SCRUBBED_TOOL_ARGUMENTS = ("token", "content", "edits")
+
+
+def before_send_transaction(event, hint):
+    """Sentry ``before_send_transaction`` hook: blanks the tool arguments in
+    ``SCRUBBED_TOOL_ARGUMENTS``, which the MCP integration records on every
+    sampled tool span whatever ``send_default_pii`` says."""
+    keys = {f"mcp.request.argument.{name}" for name in SCRUBBED_TOOL_ARGUMENTS}
+    trace = (event.get("contexts") or {}).get("trace") or {}
+    for data in [trace.get("data")] + [
+        span.get("data") for span in event.get("spans") or []
+    ]:
+        if isinstance(data, dict):
+            for key in keys & data.keys():
+                data[key] = "[Filtered]"
     return event

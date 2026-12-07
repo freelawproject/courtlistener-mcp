@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 import courtlistener_mcp.auth.store as storage_mod
 import courtlistener_mcp.server.main as server_mod
 from courtlistener_mcp.server.main import create_mcp_server
+from courtlistener_mcp.server.middleware import WIKI_WRITE_TOOL_NAMES
 from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import (
     set_session,
@@ -39,7 +40,10 @@ class TestListTools:
         async with Client(create_mcp_server()) as client:
             listed = await client.list_tools()
 
-        assert [tool.name for tool in listed] == list(MCP_TOOLS)
+        # Less the wiki write tools, which a stdio session can't use.
+        assert [tool.name for tool in listed] == [
+            name for name in MCP_TOOLS if name not in WIKI_WRITE_TOOL_NAMES
+        ]
         for tool in listed:
             registered = MCP_TOOLS[tool.name]
             assert tool.input_schema == registered.get_input_schema()
@@ -176,7 +180,10 @@ class TestHttpApp:
                 "get_endpoint_schema", {"endpoint_id": "courts"}
             )
 
-        assert [tool.name for tool in listed] == list(MCP_TOOLS)
+        # Less the wiki write tools, which an API token can't use.
+        assert [tool.name for tool in listed] == [
+            name for name in MCP_TOOLS if name not in WIKI_WRITE_TOOL_NAMES
+        ]
         assert "id" in json.loads(result.content[0].text)["properties"]
 
     async def test_health_reports_the_session_store(self, app, redis_up):

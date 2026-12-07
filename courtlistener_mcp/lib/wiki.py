@@ -2,7 +2,6 @@
 user), and what the wiki tools share (scope checks, page paths and
 tidying, schema properties)."""
 
-import json
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -89,12 +88,43 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
                     "Authorization": f"Bearer {token.token}",
                 },
             )
-    except httpx.HTTPError as exc:
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+    ) as exc:
+        # Refused before anything was sent, so nothing was written.
         raise WikiAPIError(
-            f"The wiki could not be reached: {exc}", "connection"
+            f"The wiki could not be reached: {exc or type(exc).__name__}",
+            "unreachable",
+        ) from exc
+    except httpx.HTTPError as exc:
+        # Failed partway, perhaps after the wiki got the request.
+        raise WikiAPIError(
+            "The connection to the wiki failed before it answered: "
+            f"{exc or type(exc).__name__}",
+            "connection",
         ) from exc
     if resp.is_success:
-        return resp.json()
+        try:
+            data = resp.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            # Success, but not the wiki's JSON (a proxy's page, perhaps),
+            # so it can't be told what happened.
+            raise WikiAPIError(
+                f"The wiki's answer (HTTP {resp.status_code}) couldn't be "
+                "read.",
+                "bad_response",
+            )
+        return data
+    if resp.status_code == 401:
+        raise WikiAPIError(
+            "The wiki did not accept your CourtListener sign-in; "
+            "reconnect this server to grant it wiki access.",
+            "401",
+        )
     if resp.is_redirect:
         raise WikiAPIError(
             f"The wiki refused the change (HTTP {resp.status_code}): it "
@@ -109,16 +139,29 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
         error = None
     if not isinstance(error, dict):
         error = {}
+    code = error.get("error")
+    code = code if isinstance(code, str) else None
     detail = error.get("detail")
     if not isinstance(detail, str):
-        detail = json.dumps(error) if error else resp.text[:500]
+        # A page from a proxy or the wiki's HTML rate limit page says
+        # nothing worth showing; its status does.
+        detail = ERROR_CODE_DETAILS.get(code or "") or resp.reason_phrase
     detail = with_refusal_facts(detail, error)
-    code = error.get("error")
+    failed = "couldn't take" if resp.status_code >= 500 else "refused"
     raise WikiAPIError(
-        f"The wiki refused the change (HTTP {resp.status_code}): {detail}",
+        f"The wiki {failed} the change (HTTP {resp.status_code}): {detail}",
         str(resp.status_code),
-        code=code if isinstance(code, str) else None,
+        code=code,
     )
+
+
+# What the wiki's error codes mean, for errors it gives without a detail.
+ERROR_CODE_DETAILS = {
+    "not_found": "There's no such page, or you can't see it.",
+    "forbidden": "Your account can't do that.",
+    "courtlistener_unavailable": "It couldn't check your sign-in with "
+    "CourtListener just now.",
+}
 
 
 def with_refusal_facts(detail: str, error: dict) -> str:
@@ -228,14 +271,14 @@ def data_source_properties(*, editing: bool) -> dict:
     url_description = (
         "The page's data source: a URL returning JSON whose values fill "
         "its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested "
-        "keys). Only domains the wiki allows work."
+        "keys), at most 500 characters. Only domains the wiki allows "
+        "work."
     )
     if editing:
         url_description += ' `""` removes it.'
     return {
         "data_source_url": {
             "type": "string",
-            "maxLength": 500,
             "description": url_description,
         },
         "data_source_ttl": {

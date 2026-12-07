@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock
 import pytest
 from fastmcp.exceptions import ToolError
 
-from courtlistener_mcp.server.middleware import WikiToolAccess
+from courtlistener_mcp.server.middleware import (
+    WIKI_TOOL_NAMES,
+    WIKI_WRITE_TOOL_NAMES,
+    WikiToolAccess,
+)
 from courtlistener_mcp.tokens import NO_CLIENT_ID, UNKNOWN_CLIENT_ID, TokenKind
 from tests.helpers import access_token
 
@@ -85,3 +89,45 @@ class TestWikiToolAccess:
             await WikiToolAccess({"chatgpt"}).on_call_tool(context, call_next)
             == "ok"
         )
+
+
+class TestWikiWriteTools:
+    @pytest.fixture(params=["stdio", "api-token"])
+    def reads_only(self, request, monkeypatch):
+        token = (
+            None if request.param == "stdio" else access_token(TokenKind.API)
+        )
+        monkeypatch.setattr(
+            "courtlistener_mcp.server.middleware.get_access_token",
+            lambda: token,
+        )
+
+    async def test_are_hidden_from_a_session_that_can_only_read(
+        self, reads_only
+    ):
+        tools = [
+            SimpleNamespace(name="wiki_search"),
+            SimpleNamespace(name="wiki_propose_edit"),
+            SimpleNamespace(name="wiki_confirm_edit"),
+        ]
+        listed = await WikiToolAccess(set()).on_list_tools(
+            None, AsyncMock(return_value=tools)
+        )
+        assert [tool.name for tool in listed] == ["wiki_search"]
+
+    async def test_are_refused_to_it(self, reads_only):
+        context = SimpleNamespace(
+            message=SimpleNamespace(name="wiki_propose_new_page")
+        )
+        call_next = AsyncMock()
+        with pytest.raises(ToolError, match="OAuth"):
+            await WikiToolAccess(set()).on_call_tool(context, call_next)
+        call_next.assert_not_awaited()
+
+    def test_cover_every_wiki_tool_that_writes(self):
+        assert WIKI_WRITE_TOOL_NAMES <= WIKI_TOOL_NAMES
+        assert {
+            name
+            for name in WIKI_TOOL_NAMES
+            if "propose" in name or "_edit" in name
+        } == WIKI_WRITE_TOOL_NAMES

@@ -5,7 +5,7 @@
 **Propose New Wiki Page**
 
 - **Source:** `courtlistener_mcp/tools/wiki_propose_new_page.py`
-- **Estimated definition size:** ~547 tokens (description ~197, input schema ~230; cl100k_base)
+- **Estimated definition size:** ~568 tokens (description ~197, input schema ~251; cl100k_base)
 - **Parameters:** 6 (4 required)
 - **Raw input schema:** [`wiki_propose_new_page.inputs.json`](./wiki_propose_new_page.inputs.json)
 
@@ -50,7 +50,7 @@ The directory's path, e.g. `engineering`.
 
 string · **required**
 
-The page title.
+The page title, at most 255 characters. The page's path is made from it.
 
 ### `content`
 
@@ -62,13 +62,13 @@ The page's Markdown source.
 
 string · **required**
 
-A short description of the change.
+A short description of the change, at most 500 characters.
 
 ### `data_source_url`
 
-string · optional · max length: `500`
+string · optional
 
-The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys). Only domains the wiki allows work.
+The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys), at most 500 characters. Only domains the wiki allows work.
 
 ### `data_source_ttl`
 

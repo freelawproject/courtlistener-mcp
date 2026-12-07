@@ -5,7 +5,7 @@
 **Propose Wiki Edit**
 
 - **Source:** `courtlistener_mcp/tools/wiki_propose_edit.py`
-- **Estimated definition size:** ~752 tokens (description ~271, input schema ~363; cl100k_base)
+- **Estimated definition size:** ~770 tokens (description ~271, input schema ~381; cl100k_base)
 - **Parameters:** 8 (3 required)
 - **Raw input schema:** [`wiki_propose_edit.inputs.json`](./wiki_propose_edit.inputs.json)
 
@@ -19,7 +19,7 @@ apply to the page's source, and the read gives the page's `revision`
 (pass it as `base_revision`) and `can_edit`. Send either `edits`, a
 list of `{old, new}` replacements where each `old` occurs exactly once
 in the source, or `content`, the whole new source. `title` renames the
-page, which also changes its `path`. `data_source_url` and
+page, which may change its `path`. `data_source_url` and
 `data_source_ttl` set the page's data source for `[[ key ]]`
 placeholders; the read shows its current ones.
 
@@ -59,7 +59,7 @@ The `revision` from your latest read.
 
 string · **required**
 
-A short description of the change.
+A short description of the change, at most 500 characters.
 
 ### `edits`
 
@@ -106,13 +106,13 @@ The whole new page source.
 
 string · optional
 
-A new title. This changes the page's path.
+A new title, at most 255 characters. It may change the page's path, which comes from it.
 
 ### `data_source_url`
 
-string · optional · max length: `500`
+string · optional
 
-The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys). Only domains the wiki allows work. `""` removes it.
+The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys), at most 500 characters. Only domains the wiki allows work. `""` removes it.
 
 ### `data_source_ttl`
 

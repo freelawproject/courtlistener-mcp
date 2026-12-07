@@ -20,14 +20,17 @@ from courtlistener_mcp.lib.wiki_edits import (
     apply_edits,
     checked_change,
     checked_text,
+    count_lines,
     invalid,
     lf,
+    lines,
     render_preview,
     store_proposal,
+    stored_content,
     with_final_newline_of,
     without_nulls,
 )
-from courtlistener_mcp.session import WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
@@ -40,7 +43,7 @@ class WikiProposeEditTool(WikiTool):
     (pass it as `base_revision`) and `can_edit`. Send either `edits`, a
     list of `{old, new}` replacements where each `old` occurs exactly once
     in the source, or `content`, the whole new source. `title` renames the
-    page, which also changes its `path`. `data_source_url` and
+    page, which may change its `path`. `data_source_url` and
     `data_source_ttl` set the page's data source for `[[ key ]]`
     placeholders; the read shows its current ones.
 
@@ -77,7 +80,8 @@ class WikiProposeEditTool(WikiTool):
                 },
                 "change_message": {
                     "type": "string",
-                    "description": "A short description of the change.",
+                    "description": "A short description of the change, at "
+                    "most 500 characters.",
                 },
                 "edits": {
                     "type": "array",
@@ -102,7 +106,8 @@ class WikiProposeEditTool(WikiTool):
                 },
                 "title": {
                     "type": "string",
-                    "description": "A new title. This changes the page's path.",
+                    "description": "A new title, at most 255 characters. "
+                    "It may change the page's path, which comes from it.",
                 },
                 **data_source_properties(editing=True),
             },
@@ -156,7 +161,11 @@ class WikiProposeEditTool(WikiTool):
             new_source = apply_edits(old_source, arguments["edits"], self.name)
         else:
             new_source = lf(arguments.get("content", old_source))
-        new_source = with_final_newline_of(old_source, new_source)
+        # As the wiki will store it, as far as can be told before the
+        # preview: with its tabs expanded.
+        new_source = stored_content(
+            None, with_final_newline_of(old_source, new_source)
+        )
         # Edits' `new` text ends up in the content, so check it as content.
         checked_text(new_source, "edits", self.name, strip=False)
         new_title = arguments.get("title", page["title"])
@@ -166,18 +175,22 @@ class WikiProposeEditTool(WikiTool):
             for field in DATA_SOURCE_FIELDS
             if field in arguments and arguments[field] != page.get(field)
         }
-        if (
-            new_source == old_source
-            and new_title == page["title"]
-            and not data_source
-        ):
-            raise invalid(
-                "Nothing to change: the page already has that title, "
-                "content and data source.",
-                self.name,
-                list(changeable),
-                "nothing_to_change",
-            )
+
+        def nothing_to_change() -> None:
+            if (
+                new_source == old_source
+                and new_title == page["title"]
+                and not data_source
+            ):
+                raise invalid(
+                    "Nothing to change: the page already has that title, "
+                    "content and data source (as the wiki stores them).",
+                    self.name,
+                    list(changeable),
+                    "nothing_to_change",
+                )
+
+        nothing_to_change()
 
         # How the page looks now and how it would look, each filled from
         # the data source it would have, for the review view's preview tabs.
@@ -200,23 +213,33 @@ class WikiProposeEditTool(WikiTool):
                     strict="data_source_url" in data_source,
                 ),
             )
+            # The wiki's own normalization, if it gave it, which also
+            # turns pasted page URLs into wiki links.
+            new_source = stored_content(new_preview, new_source)
+            nothing_to_change()
 
-        token, expires_at = await store_proposal(
-            {
-                "path": path,
-                "base_revision": base_revision,
-                "change_message": arguments["change_message"],
-                "content": new_source.replace("\n", "\r\n")
+        proposal = {
+            "path": path,
+            "base_revision": base_revision,
+            "change_message": arguments["change_message"],
+            "title": new_title,
+            # For the message if a retry finds the page gone.
+            "renames": new_title != page["title"],
+            **data_source,
+        }
+        if new_source != old_source:
+            # Sent only when it changes: sending it would make the wiki
+            # normalize it again, and the line endings would be redone.
+            proposal["content"] = (
+                new_source.replace("\n", "\r\n")
                 if "\r\n" in stored
-                else new_source,
-                "title": new_title,
-                **data_source,
-            }
-        )
+                else new_source
+            )
+        token, expires_at = await store_proposal(proposal)
         diff_lines = list(
             difflib.unified_diff(
-                old_source.splitlines(),
-                new_source.splitlines(),
+                lines(old_source),
+                lines(new_source),
                 fromfile=f"{path} (revision {base_revision})",
                 tofile=f"{path} (proposed)",
                 lineterm="",
@@ -225,7 +248,7 @@ class WikiProposeEditTool(WikiTool):
         # Past the two file header lines, every + or - line is a change,
         # even one that starts "---" (a Markdown rule taken out).
         changes = [line[:1] for line in diff_lines[2:]]
-        added, removed = changes.count("+"), changes.count("-")
+        added, removed = (count_lines(changes.count(sign)) for sign in "+-")
         renamed = (
             f" and renames it to {new_title!r}"
             if new_title != page["title"]
@@ -236,7 +259,7 @@ class WikiProposeEditTool(WikiTool):
         url = wiki_page_url(path)
         summary = (
             f"Proposed an edit to {path!r} that adds {added} and removes "
-            f"{removed} lines{renamed}. It is shown to the user for review; "
+            f"{removed}{renamed}. It is shown to the user for review; "
             "nothing is saved until they click Save in that view. If they "
             "say no review view appeared, their client can't show it, and "
             f"they can make the edit in the wiki: {url}"
@@ -263,8 +286,12 @@ class WikiProposeEditTool(WikiTool):
                     "new_source": new_source,
                     "old_source": old_source,
                     # Rendered HTML, or None if the wiki couldn't render it.
-                    "new_preview": new_preview,
-                    "old_preview": old_preview,
+                    "new_preview": new_preview["html"]
+                    if new_preview
+                    else None,
+                    "old_preview": old_preview["html"]
+                    if old_preview
+                    else None,
                     "diff": "\n".join(diff_lines),
                     # Each changed setting as {"old": ..., "new": ...}.
                     "data_source": {

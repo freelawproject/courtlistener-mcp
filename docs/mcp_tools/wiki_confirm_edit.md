@@ -5,7 +5,7 @@
 **Save Reviewed Wiki Change**
 
 - **Source:** `courtlistener_mcp/tools/wiki_confirm_edit.py`
-- **Estimated definition size:** ~191 tokens (description ~33, input schema ~31; cl100k_base)
+- **Estimated definition size:** ~164 tokens (description ~33, input schema ~31; cl100k_base)
 - **Parameters:** 1 (1 required)
 - **Raw input schema:** [`wiki_confirm_edit.inputs.json`](./wiki_confirm_edit.inputs.json)
 
@@ -24,7 +24,7 @@ Called by the review view when the user clicks Save, not by the model.
 | `readOnlyHint` | `false` |
 | `destructiveHint` | `true` |
 | `idempotentHint` | `false` |
-| `openWorldHint` | `false` |
+| `openWorldHint` | `true` |
 
 ## Parameters
 

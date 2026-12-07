@@ -30,6 +30,7 @@ from courtlistener_mcp.session import (
 from courtlistener_mcp.settings import (
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
+    WIKI_EDIT_TTL_SECONDS,
     settings,
 )
 from courtlistener_mcp.tokens import TokenKind
@@ -468,14 +469,26 @@ class TestRedisPop:
         pipeline = MagicMock()
         pipeline.__aenter__.return_value = pipe
         session = redis_session(pipeline=MagicMock(return_value=pipeline))
-        assert run(session._pop("key", degrade=False)) == '{"path": "eng"}'
+        assert run(session._pop("key")) == '{"path": "eng"}'
         session._client.pipeline.assert_called_once_with(transaction=True)
         pipe.get.assert_called_once_with("key")
         pipe.delete.assert_called_once_with("key")
+        pipe.set.assert_not_called()
+
+    def test_marks_in_the_same_transaction(self):
+        """So a save still running can't put back a discarded proposal."""
+        pipe = MagicMock(
+            execute=AsyncMock(return_value=['{"path": "eng"}', 1, True])
+        )
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key", "mark")) == '{"path": "eng"}'
+        pipe.set.assert_called_once_with("mark", "1", ex=WIKI_EDIT_TTL_SECONDS)
 
     def test_a_missing_key_is_none(self):
         pipe = MagicMock(execute=AsyncMock(return_value=[None, 0]))
         pipeline = MagicMock()
         pipeline.__aenter__.return_value = pipe
         session = redis_session(pipeline=MagicMock(return_value=pipeline))
-        assert run(session._pop("key", degrade=False)) is None
+        assert run(session._pop("key")) is None

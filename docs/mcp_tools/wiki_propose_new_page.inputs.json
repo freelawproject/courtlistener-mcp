@@ -7,7 +7,7 @@
     },
     "title": {
       "type": "string",
-      "description": "The page title."
+      "description": "The page title, at most 255 characters. The page's path is made from it."
     },
     "content": {
       "type": "string",
@@ -15,12 +15,11 @@
     },
     "change_message": {
       "type": "string",
-      "description": "A short description of the change."
+      "description": "A short description of the change, at most 500 characters."
     },
     "data_source_url": {
       "type": "string",
-      "maxLength": 500,
-      "description": "The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys). Only domains the wiki allows work."
+      "description": "The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys), at most 500 characters. Only domains the wiki allows work."
     },
     "data_source_ttl": {
       "type": "integer",

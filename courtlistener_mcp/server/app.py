@@ -3,7 +3,7 @@
 import sentry_sdk
 from sentry_sdk.integrations.mcp import MCPIntegration
 
-from courtlistener_mcp.exceptions import before_send
+from courtlistener_mcp.exceptions import before_send, before_send_transaction
 from courtlistener_mcp.server.main import create_http_app
 from courtlistener_mcp.settings import settings
 
@@ -13,6 +13,7 @@ sentry_sdk.init(
     integrations=[MCPIntegration()],
     traces_sample_rate=settings.sentry_traces_sample_rate,
     before_send=before_send,
+    before_send_transaction=before_send_transaction,
 )
 
 app = create_http_app()

@@ -2,8 +2,10 @@
 applying edits to a page's source, rendering previews, and the proposal
 the review view is sent."""
 
+import re
 import secrets
 import time
+import unicodedata
 
 from courtlistener_mcp.exceptions import (
     SessionUnavailableError,
@@ -11,7 +13,8 @@ from courtlistener_mcp.exceptions import (
     WikiAPIError,
 )
 from courtlistener_mcp.lib.wiki import wiki_write
-from courtlistener_mcp.session import WIKI_EDIT_TTL_SECONDS, get_session
+from courtlistener_mcp.session import get_session
+from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 
 # The key under the tool result's ``_meta`` that carries the proposed edit
 # to the review view. Hosts hand a result's ``_meta`` to the view, not to
@@ -37,6 +40,18 @@ MAYBE_SAVED_MESSAGE = "This change may already have been saved"
 # The wiki's limits on the text fields it strips and requires.
 TITLE_MAX_LENGTH = 255
 CHANGE_MESSAGE_MAX_LENGTH = 500
+DATA_SOURCE_URL_MAX_LENGTH = 500
+# The longest slug the wiki can store.
+SLUG_MAX_LENGTH = 255
+
+# How the wiki's detail starts when it refuses an edit the page already
+# has, a check it makes before any other, a lock or a stale revision
+# included.
+NOTHING_TO_CHANGE = "Nothing to change"
+
+# markdown2's tab width, which the wiki expands tabs to when it saves.
+TAB_WIDTH = 4
+FENCE_LINE = re.compile(r"^\s*(`{3,})")
 
 
 def invalid(
@@ -127,39 +142,109 @@ def checked_change(arguments: dict, tool_name: str) -> dict:
         max_length=CHANGE_MESSAGE_MAX_LENGTH,
     )
     if "title" in arguments:
-        arguments["title"] = checked_text(
-            arguments["title"], "title", tool_name, max_length=TITLE_MAX_LENGTH
-        )
+        arguments["title"] = checked_title(arguments["title"], tool_name)
     if "content" in arguments:
         arguments["content"] = checked_text(
             arguments["content"], "content", tool_name, strip=False
         )
     if "data_source_url" in arguments:
-        # Empty is allowed: it removes an edited page's data source.
+        # Stripped first, as the wiki strips it before checking its
+        # length. Empty is allowed: it removes an edited page's data
+        # source.
         arguments["data_source_url"] = checked_text(
-            arguments["data_source_url"],
+            arguments["data_source_url"].strip(),
             "data_source_url",
             tool_name,
-            max_length=500,
+            max_length=DATA_SOURCE_URL_MAX_LENGTH,
             strip=False,
-        ).strip()
+        )
     return arguments
 
 
-def save_may_succeed_later(exc: WikiAPIError, action: str) -> bool:
-    """Whether a save the wiki refused with *exc* could be tried again
-    unchanged. An edit can, if the page is open in the wiki's editor, the
-    wiki is limiting the user's rate, or it's down or unreachable: if the
-    first try did save, the second is refused as a stale revision. A create
-    has no such guard, and a 5xx or a timeout can come after the page was
-    made, so only a rate limit, which refuses before saving, is retried."""
-    if action == "create":
-        return exc.status == "429"
+def slugify(value: str) -> str:
+    """*value* as Django's ``slugify`` makes it, which is how the wiki
+    makes a page's slug, and so its path, from its title: ASCII only."""
+    value = (
+        unicodedata.normalize("NFKD", value)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    value = re.sub(r"[^\w\s-]", "", value.lower())
+    return re.sub(r"[-\s]+", "-", value).strip("-_")
+
+
+def checked_title(title: str, tool_name: str) -> str:
+    """*title* checked as ``checked_text`` checks it, and for the slug the
+    wiki would make from it: one with no ASCII letters or digits is empty,
+    which gives the page its directory's path, where it can't be reached,
+    and one that expands past what the wiki stores fails to save."""
+    title = checked_text(
+        title, "title", tool_name, max_length=TITLE_MAX_LENGTH
+    )
+    slug = slugify(title)
+    if not slug:
+        raise invalid(
+            "`title` needs at least one ASCII letter or digit: the wiki "
+            "makes the page's path from them.",
+            tool_name,
+            ["title"],
+            "empty_slug",
+        )
+    if len(slug) > SLUG_MAX_LENGTH:
+        raise invalid(
+            f"`title` makes a path {len(slug):,} characters long; the wiki "
+            f"allows {SLUG_MAX_LENGTH:,}. Shorten it.",
+            tool_name,
+            ["title"],
+            "text_too_long",
+        )
+    return title
+
+
+def not_sent(exc: WikiAPIError) -> bool:
+    """Whether the wiki surely didn't save a change that failed with
+    *exc*: it couldn't be reached, or refused the request before looking
+    at it (a rate limit, a sign-in it didn't accept or couldn't check)."""
     return (
-        exc.code == "locked"
-        or exc.status in ("429", "connection")
+        exc.status in ("unreachable", "429", "401")
+        or exc.code == "courtlistener_unavailable"
+    )
+
+
+def may_have_saved(exc: WikiAPIError) -> bool:
+    """Whether a save that failed with *exc* may have gone through anyway:
+    the request failed partway, the wiki failed after taking it, or it
+    answered with a success that couldn't be read."""
+    return not not_sent(exc) and (
+        exc.status in ("connection", "bad_response")
         or exc.status.startswith("5")
     )
+
+
+def save_may_succeed_later(exc: WikiAPIError, action: str) -> bool:
+    """Whether a save that failed with *exc* could be tried again
+    unchanged. One the wiki never took can. An edit can also when the page
+    is open in the wiki's editor, or when it may have saved: a second try
+    is then refused as making no change, which ``already_saved`` spots,
+    or as a stale revision. A create has no such guard, so one that may
+    have saved isn't tried again, which could make the page twice."""
+    if not_sent(exc):
+        return True
+    return action != "create" and (exc.code == "locked" or may_have_saved(exc))
+
+
+def already_saved(exc: WikiAPIError) -> bool:
+    """Whether the wiki refused an edit with *exc* because the page
+    already has it."""
+    return (
+        exc.status == "400"
+        and exc.code == "invalid_request"
+        and NOTHING_TO_CHANGE in str(exc)
+    )
+
+
+def count_lines(n: int) -> str:
+    return f"{n} line" if n == 1 else f"{n} lines"
 
 
 def without_nulls(arguments: dict) -> dict:
@@ -174,27 +259,60 @@ def lf(text: str) -> str:
     return text.replace("\r\n", "\n")
 
 
+def lines(text: str) -> list[str]:
+    """*text*'s lines, split only at ``\n``, as the wiki's Markdown splits
+    them. ``str.splitlines`` also splits at form feeds, U+2028 and the
+    like, so a change between one of those and a newline wouldn't show in
+    a diff of its lines."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def expand_tabs(content: str) -> str:
+    """*content* with its tabs expanded to spaces outside fenced code, as
+    the wiki does when it saves a page (``expand_tabs`` in its
+    ``lib/markdown_source.py``), so the diff and the "nothing to change"
+    check see the content as it will be stored."""
+    if "\t" not in content:
+        return content
+    out, fence = [], 0
+    for line in content.split("\n"):
+        delimiter = FENCE_LINE.match(line)
+        if delimiter:
+            run = len(delimiter.group(1))
+            if not fence:
+                fence = run
+            elif run >= fence:
+                fence = 0
+            out.append(line)
+        else:
+            out.append(line if fence else line.expandtabs(TAB_WIDTH))
+    return "\n".join(out)
+
+
 async def render_preview(
     content: str,
     data_source_url: str | None,
     tool_name: str,
     *,
     strict: bool = True,
-) -> str | None:
-    """*content* rendered to HTML by the wiki as the user would see it, with
-    placeholders filled from *data_source_url*; None if it can't be
-    rendered, since a missing preview shouldn't stop the edit being
-    reviewed. But a rate limit means the save would be refused too, so it's
-    raised; and so, when *strict*, is a preview the wiki refuses as an
-    invalid request (a data source it doesn't allow), as a bad argument to
-    *tool_name*. Leave *strict* off when the save won't send the data
-    source, as for a page's own, which the wiki may since have stopped
-    allowing: it refuses only the preview, not the save."""
+) -> dict | None:
+    """The wiki's preview of *content*, with placeholders filled from
+    *data_source_url*: its rendered ``html``, as the user would see it,
+    and the ``content`` as a save would store it, if the wiki gives it.
+    None if it can't be rendered, since a missing preview shouldn't stop
+    the change being reviewed.
+
+    What means the save would be refused too is raised: a rate limit, a
+    sign-in the wiki doesn't accept or an account that can't edit it, and
+    when *strict*, an invalid request (a data source it doesn't allow), as
+    a bad argument to *tool_name*. Leave *strict* off when the save won't
+    send the data source, as for a page's own, which the wiki may since
+    have stopped allowing: it refuses only the preview, not the save."""
     body = {"content": content}
     if data_source_url:
         body["data_source_url"] = data_source_url
     try:
-        return (await wiki_write("POST", "preview/", body))["html"]
+        preview = await wiki_write("POST", "preview/", body)
     except WikiAPIError as exc:
         if strict and exc.code == "invalid_request":
             detail = str(exc).partition(": ")[2] or str(exc)
@@ -208,9 +326,23 @@ async def render_preview(
                 exc.status,
                 code=exc.code,
             ) from exc
+        if exc.status in ("401", "403"):
+            raise
         return None
-    except (KeyError, TypeError, ValueError):
+    if not isinstance(preview.get("html"), str):
         return None
+    return preview
+
+
+def stored_content(preview: dict | None, content: str) -> str:
+    """*content* as the wiki will store it, from *preview* if the wiki
+    gave it there (with its final newline as *content* has it), and
+    otherwise with its tabs expanded, the part of the wiki's normalization
+    that can be done here."""
+    normalized = preview.get("content") if preview else None
+    if not isinstance(normalized, str):
+        return expand_tabs(content)
+    return with_final_newline_of(content, lf(normalized))
 
 
 def with_final_newline_of(old: str, new: str) -> str:
@@ -222,7 +354,7 @@ def with_final_newline_of(old: str, new: str) -> str:
         return new
     body = new.removesuffix("\n")
     new = body + "\n" if old.endswith("\n") else body
-    return old if new.splitlines() == old.splitlines() else new
+    return old if lines(new) == lines(old) else new
 
 
 def apply_edits(

@@ -1,3 +1,4 @@
+import asyncio
 import time
 from urllib.parse import quote
 
@@ -10,7 +11,8 @@ from courtlistener_mcp.lib.wiki_edits import (
     GONE_MESSAGE,
     MAYBE_SAVED_MESSAGE,
     RETRY_HINT,
-    lf,
+    already_saved,
+    may_have_saved,
     save_may_succeed_later,
 )
 from courtlistener_mcp.session import get_session
@@ -30,7 +32,7 @@ class WikiConfirmEditTool(WikiTool):
         read_only_hint=False,
         destructive_hint=True,
         idempotent_hint=False,
-        open_world_hint=False,
+        open_world_hint=True,
     )
     meta: dict | None = WIKI_EDIT_VIEW.app_tool_meta()
 
@@ -44,8 +46,9 @@ class WikiConfirmEditTool(WikiTool):
 
     async def call_wiki(self, arguments: dict) -> dict:
         session = get_session()
+        token = arguments["token"]
         try:
-            proposal = await session.pop_wiki_edit(arguments["token"])
+            proposal = await session.pop_wiki_edit(token)
         except SessionUnavailableError as exc:
             # The pop may or may not have run, so promise nothing: a
             # second try either saves or finds the change gone.
@@ -66,69 +69,93 @@ class WikiConfirmEditTool(WikiTool):
         expires_at = body.pop("expires_at", 0)
         # Set when an earlier try failed in a way that may have saved it.
         uncertain = body.pop("uncertain", False)
+        renames = body.pop("renames", True)
+        path = body.pop("path", None)
         try:
             if action == "create":
                 page = await wiki_write("POST", "pages/", body)
             else:
-                path = body.pop("path")
                 page = await wiki_write(
                     "PATCH", f"pages/{quote(path, safe='/')}", body
                 )
+        except asyncio.CancelledError:
+            # The view gave up waiting and cancelled: the edit may have
+            # been sent, so it's put back, for a retry to settle.
+            if action != "create":
+                await asyncio.shield(
+                    self.put_back(token, proposal, expires_at, True)
+                )
+            raise
         except WikiAPIError as exc:
-            if uncertain and exc.code == "conflict":
-                # The page moved on since the proposal: perhaps to the
-                # proposal itself, saved by the try that seemed to fail.
-                page = await self.page_if_saved(proposal)
-                if page is not None:
-                    return self.saved(page)
-            if uncertain and exc.status == "404":
-                # A try that seemed to fail but renamed the page moved it.
-                raise WikiAPIError(
-                    f"{MAYBE_SAVED_MESSAGE}: an earlier try's answer was "
-                    "lost, and the page is no longer at its old path, as "
-                    "it wouldn't be if that try renamed it. Check the page "
-                    "before asking for it to be proposed again.",
-                    exc.status,
-                    code=exc.code,
-                ) from exc
-            # A lock or rate limit refuses before saving; an outage or a
-            # timeout may come after. Either may follow a try that did.
-            may_have_saved = (
-                exc.status == "connection"
-                or exc.status.startswith("5")
-                or (uncertain and save_may_succeed_later(exc, action))
-            )
-            # Put it back if the wiki may take it on a second try, for the
-            # time it had left.
-            left = int(expires_at - time.time())
-            if not save_may_succeed_later(exc, action) or left < 1:
-                if may_have_saved:
+            if uncertain and already_saved(exc):
+                # The wiki makes that check first, so the page has the
+                # change: an earlier try saved it after all.
+                return await self.saved_already(path, proposal)
+            # A try that failed partway may have saved it, and so may an
+            # earlier one, whatever stopped this one.
+            maybe = may_have_saved(exc) or uncertain
+            if not save_may_succeed_later(exc, action):
+                if maybe:
                     raise self.maybe_saved(
-                        exc,
-                        "It can't be tried again: a second create could "
-                        "make the page twice."
-                        if action == "create"
-                        else "It has expired, so it can't be tried again.",
+                        exc, self.why_final(exc, action, renames)
                     ) from exc
                 raise
-            kept = {**proposal, "uncertain": may_have_saved}
-            try:
-                await session.store_wiki_edit(arguments["token"], kept, left)
-            except SessionUnavailableError:
-                if may_have_saved:
-                    raise self.maybe_saved(
-                        exc, "It couldn't be kept to try again."
+            match await self.put_back(token, proposal, expires_at, maybe):
+                case "kept":
+                    raise WikiAPIError(
+                        f"{exc} {RETRY_HINT}", exc.status, code=exc.code
                     ) from exc
-                raise WikiAPIError(
-                    f"{exc} The change couldn't be kept, so ask for it to "
-                    "be proposed again.",
-                    exc.status,
-                    code=exc.code,
-                ) from exc
+                case "expired":
+                    why = "It has expired, so it can't be tried again."
+                case "discarded":
+                    why = "It was discarded meanwhile."
+                case _:
+                    why = "It couldn't be kept to try again."
+            if maybe:
+                raise self.maybe_saved(exc, why) from exc
             raise WikiAPIError(
-                f"{exc} {RETRY_HINT}", exc.status, code=exc.code
+                f"{exc} {why} Ask for it to be proposed again.",
+                exc.status,
+                code=exc.code,
             ) from exc
         return self.saved(page)
+
+    @staticmethod
+    async def put_back(
+        token: str, proposal: dict, expires_at: int, uncertain: bool
+    ) -> str:
+        """Put *proposal* back for another try, for the time it had left:
+        ``"kept"``, or why not (``"expired"``, ``"discarded"`` meanwhile,
+        or ``"store"`` down)."""
+        left = int(expires_at - time.time())
+        if left < 1:
+            return "expired"
+        kept = {**proposal, "uncertain": uncertain}
+        try:
+            restored = await get_session().restore_wiki_edit(token, kept, left)
+        except SessionUnavailableError:
+            return "store"
+        return "kept" if restored else "discarded"
+
+    @staticmethod
+    def why_final(exc: WikiAPIError, action: str, renames: bool) -> str:
+        """Why a save that may have gone through can't be tried again."""
+        if action == "create":
+            return (
+                "It can't be tried again: a second create could make the "
+                "page twice."
+            )
+        if exc.status == "404":
+            return (
+                "The page is no longer at its old path"
+                + (
+                    ", as it wouldn't be if that try renamed it"
+                    if renames
+                    else ""
+                )
+                + "."
+            )
+        return "It can't be tried again."
 
     @staticmethod
     def maybe_saved(exc: WikiAPIError, why: str) -> WikiAPIError:
@@ -142,6 +169,16 @@ class WikiConfirmEditTool(WikiTool):
             code=exc.code,
         )
 
+    @classmethod
+    async def saved_already(cls, path: str, proposal: dict) -> dict:
+        """The save of *proposal*, which the page at *path* already has;
+        without its revision if the page can't be read."""
+        try:
+            page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
+        except WikiAPIError:
+            page = {"path": path, "title": proposal.get("title")}
+        return cls.saved(page)
+
     @staticmethod
     def saved(page: dict) -> dict:
         return {
@@ -150,20 +187,3 @@ class WikiConfirmEditTool(WikiTool):
             "revision": page.get("revision"),
             "url": wiki_page_url(page["path"]) if page.get("path") else None,
         }
-
-    @staticmethod
-    async def page_if_saved(proposal: dict) -> dict | None:
-        """The page *proposal* edits, if it now has the proposal's title,
-        content and data source; None if not, or if it can't be read."""
-        path = proposal.get("path", "")
-        try:
-            page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
-        except WikiAPIError:
-            return None
-        settings = ("title", "data_source_url", "data_source_ttl")
-        if lf(page.get("content") or "") != lf(proposal["content"]) or any(
-            field in proposal and page.get(field) != proposal[field]
-            for field in settings
-        ):
-            return None
-        return page

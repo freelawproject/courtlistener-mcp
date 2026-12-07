@@ -111,9 +111,9 @@ async def test_unreachable_wiki_is_a_connection_error(monkeypatch):
             "locked",
         ),
         (
-            {"title": ["Too long."]},
-            '(HTTP 409): {"title": ["Too long."]}',
-            None,
+            {"error": "not_found"},
+            "(HTTP 409): There's no such page, or you can't see it.",
+            "not_found",
         ),
     ],
 )
@@ -150,3 +150,75 @@ async def test_a_redirected_write_is_a_refusal(monkeypatch, status):
     assert exc.value.status == str(status)
     assert exc.value.code == "redirect"
     assert methods == ["PATCH"]
+
+
+@pytest.mark.parametrize(
+    "error, status",
+    [
+        (httpx.ConnectError("refused"), "unreachable"),
+        (httpx.ConnectTimeout("slow"), "unreachable"),
+        (httpx.ReadTimeout("slow"), "connection"),
+        (httpx.RemoteProtocolError("cut off"), "connection"),
+    ],
+)
+async def test_a_write_tells_unsent_from_cut_off(monkeypatch, error, status):
+    """Only a request that failed partway may have been written."""
+
+    def handler(request):
+        raise error
+
+    serve(monkeypatch, handler, access_token())
+    with pytest.raises(WikiAPIError) as exc:
+        await wiki_write("POST", "pages/", {})
+    assert exc.value.status == status
+
+
+async def test_an_unreadable_success_isnt_taken_for_one(monkeypatch):
+    serve(
+        monkeypatch,
+        lambda request: httpx.Response(200, text="<html>proxy</html>"),
+        access_token(),
+    )
+    with pytest.raises(WikiAPIError) as exc:
+        await wiki_write("POST", "pages/", {})
+    assert exc.value.status == "bad_response"
+
+
+async def test_a_refused_sign_in_says_to_reconnect(monkeypatch):
+    serve(
+        monkeypatch,
+        lambda request: httpx.Response(401, json={"error": "unauthorized"}),
+        access_token(),
+    )
+    with pytest.raises(WikiAPIError, match="reconnect") as exc:
+        await wiki_write("POST", "pages/", {})
+    assert exc.value.status == "401"
+
+
+async def test_an_html_error_page_isnt_pasted_in(monkeypatch):
+    serve(
+        monkeypatch,
+        lambda request: httpx.Response(
+            429, text="<!DOCTYPE html><html><title>429</title></html>"
+        ),
+        access_token(),
+    )
+    with pytest.raises(WikiAPIError) as exc:
+        await wiki_write("POST", "pages/", {})
+    assert str(exc.value) == (
+        "The wiki refused the change (HTTP 429): Too Many Requests"
+    )
+
+
+async def test_an_outage_isnt_called_a_refusal(monkeypatch):
+    serve(
+        monkeypatch,
+        lambda request: httpx.Response(
+            503, json={"error": "courtlistener_unavailable"}
+        ),
+        access_token(),
+    )
+    with pytest.raises(WikiAPIError) as exc:
+        await wiki_write("POST", "pages/", {})
+    assert str(exc.value).startswith("The wiki couldn't take the change")
+    assert exc.value.code == "courtlistener_unavailable"

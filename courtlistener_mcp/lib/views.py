@@ -35,12 +35,15 @@ class View:
         )
         return {"ui": ui, "ui/resourceUri": self.uri}
 
-    def app_tool_meta(self) -> dict:
-        """The ``_meta`` of a tool only this view calls: hidden from the
+    @staticmethod
+    def app_tool_meta() -> dict:
+        """The ``_meta`` of a tool only a view calls: hidden from the
         model, and marked callable from a widget for ChatGPT, whose Apps
-        SDK looks for ``openai/widgetAccessible`` rather than visibility."""
+        SDK looks for ``openai/widgetAccessible`` rather than visibility.
+        It points at no view, as FastMCP's own app tools don't, so a host
+        that ignores visibility has no empty view to open for it."""
         return {
-            **self.tool_meta(visibility=["app"]),
+            "ui": app_config_to_meta_dict(AppConfig(visibility=["app"])),
             "openai/widgetAccessible": True,
         }
 

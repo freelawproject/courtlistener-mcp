@@ -12,12 +12,15 @@ from courtlistener_mcp.lib.wiki import (
 from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     checked_change,
+    count_lines,
     invalid,
+    lines,
     render_preview,
     store_proposal,
+    stored_content,
     without_nulls,
 )
-from courtlistener_mcp.session import WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
@@ -58,14 +61,19 @@ class WikiProposeNewPageTool(WikiTool):
                     "type": "string",
                     "description": "The directory's path, e.g. `engineering`.",
                 },
-                "title": {"type": "string", "description": "The page title."},
+                "title": {
+                    "type": "string",
+                    "description": "The page title, at most 255 characters. "
+                    "The page's path is made from it.",
+                },
                 "content": {
                     "type": "string",
                     "description": "The page's Markdown source.",
                 },
                 "change_message": {
                     "type": "string",
-                    "description": "A short description of the change.",
+                    "description": "A short description of the change, at "
+                    "most 500 characters.",
                 },
                 **data_source_properties(editing=False),
             },
@@ -96,10 +104,14 @@ class WikiProposeNewPageTool(WikiTool):
             for field in DATA_SOURCE_FIELDS
             if field in arguments and arguments[field] != ""
         }
-        content, title = arguments["content"], arguments["title"]
+        title = arguments["title"]
+        # As the wiki will store it: with its tabs expanded, and in the
+        # wiki's own normalized form if the preview gives it.
+        content = stored_content(None, arguments["content"])
         preview = await render_preview(
             content, data_source.get("data_source_url"), self.name
         )
+        content = stored_content(preview, content)
 
         token, expires_at = await store_proposal(
             {
@@ -114,7 +126,7 @@ class WikiProposeNewPageTool(WikiTool):
         url = wiki_page_url(directory)
         summary = (
             f"Proposed a new page {title!r} in {directory!r} "
-            f"({len(content.splitlines())} lines). It is shown to the user "
+            f"({count_lines(len(lines(content)))}). It is shown to the user "
             "for review; nothing is saved until they click Create in that "
             "view. If they say no review view appeared, their client can't "
             f"show it, and they can create the page in the wiki: {url}"
@@ -139,7 +151,7 @@ class WikiProposeNewPageTool(WikiTool):
                     "change_message": arguments["change_message"],
                     "new_source": content,
                     # Rendered HTML, or None if the wiki couldn't render it.
-                    "new_preview": preview,
+                    "new_preview": preview["html"] if preview else None,
                     # Each setting as {"old": None, "new": ...}.
                     "data_source": {
                         field: {"old": None, "new": value}

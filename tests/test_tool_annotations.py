@@ -64,6 +64,7 @@ OPEN_WORLD_TOOLS = {
     "delete_tag",
     "add_docket_to_tag",
     "remove_docket_from_tag",
+    "wiki_confirm_edit",
 }
 
 # Tools where repeating a call with the same arguments has an

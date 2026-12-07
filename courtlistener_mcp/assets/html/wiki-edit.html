@@ -185,6 +185,8 @@
     let finished = false;
     // Whether a save's answer was lost, so it may have saved after all.
     let answerLost = false;
+    // Whether Save was tried at all, so a failure may have saved it.
+    let tried = false;
 
     function line(text, cls) {
       const span = document.createElement("span");
@@ -279,7 +281,32 @@
 
     // Only links with these schemes are kept in a preview or opened.
     const SAFE_PROTOCOLS = ["http:", "https:", "mailto:"];
-    const URL_ATTRIBUTES = ["href", "src", "xlink:href", "action", "formaction", "poster", "background"];
+    // What a preview keeps: the wiki's own allowlist (ALLOWED_TAGS and
+    // ALLOWED_ATTRIBUTES in its lib/markdown.py), plus the classes, ids
+    // and data-label its rendering adds afterwards. Other elements are
+    // unwrapped, keeping their text, apart from DROPPED, which go with
+    // their contents.
+    const ALLOWED_TAGS = new Set([
+      "h1", "h2", "h3", "h4", "h5", "h6", "p", "a", "ul", "ol", "li", "code",
+      "pre", "blockquote", "em", "strong", "del", "table", "thead", "tbody",
+      "tr", "th", "td", "br", "hr", "img", "span", "div", "input", "label",
+      "sup", "sub", "dl", "dt", "dd", "kbd", "details", "summary",
+    ]);
+    const DROPPED_TAGS = new Set([
+      "script", "style", "template", "noscript", "iframe", "frame", "object",
+      "embed", "svg", "math", "video", "audio", "canvas", "dialog", "form",
+      "select", "textarea", "button", "head", "title", "meta", "link", "base",
+    ]);
+    const GLOBAL_ATTRIBUTES = new Set(["class", "id", "title", "data-label"]);
+    const TAG_ATTRIBUTES = {
+      a: new Set(["href"]),
+      img: new Set(["src", "alt"]),
+      input: new Set(["type", "checked", "disabled"]),
+      th: new Set(["align"]),
+      td: new Set(["align"]),
+      details: new Set(["open"]),
+    };
+    const URL_ATTRIBUTES = new Set(["href", "src"]);
 
     // *value* resolved against *base*, or null unless it's a safe scheme.
     // It's parsed first, as the browser would, so tricks such as a tab in
@@ -303,14 +330,14 @@
     }
 
     // The wiki's rendered HTML, with its relative links resolved against
-    // the page's URL, *base*. Images become labeled links: the view can't load them, since
-    // private uploads need a wiki sign-in. The wiki sanitizes the HTML;
-    // as a second layer, it's parsed in an inert template, which runs and
-    // loads nothing, and anything that could run is dropped before it's
-    // shown: scripting elements, SVG animations (which can rewrite a
-    // link), event handlers, styles, and every URL that isn't http(s) or
-    // mailto. So is anything that could load a file or sit over the view's
-    // buttons (media, dialogs, popovers).
+    // the page's URL, *base*. Images become labeled links: the view can't
+    // load them, since private uploads need a wiki sign-in. The wiki
+    // sanitizes the HTML; as a second layer, it's parsed in an inert
+    // template, which runs and loads nothing, and only what the wiki's own
+    // allowlist allows is kept: no SVG, media, styles, event handlers or
+    // popovers, nothing that could run, load a file or sit over the view's
+    // buttons, and no URL that isn't http(s) or mailto. A checkbox (a
+    // Markdown task list item) is kept, disabled.
     function renderPreview(host, html, base) {
       const root = host.shadowRoot || host.attachShadow({ mode: "open" });
       const el = document.createElement("div");
@@ -323,23 +350,37 @@
       const template = document.createElement("template");
       template.innerHTML = html;
       const page = template.content;
-      for (const node of page.querySelectorAll(
-        "script, iframe, object, embed, link, meta, base, style, form, input, use, animate, animateMotion, animateTransform, set, " +
-        "dialog, video, audio, source, track, picture, image"
-      )) node.remove();
-      for (const node of page.querySelectorAll("*")) {
+      // Deepest first, so unwrapping an element never skips its children.
+      for (const node of [...page.querySelectorAll("*")].reverse()) {
+        const tag = node.localName;
+        // Elements outside the HTML namespace (SVG, MathML) are dropped
+        // whatever they're called.
+        const isHtml = node.namespaceURI === "http://www.w3.org/1999/xhtml";
+        if (!isHtml || DROPPED_TAGS.has(tag)) {
+          node.remove();
+          continue;
+        }
+        if (!ALLOWED_TAGS.has(tag)) {
+          node.replaceWith(...node.childNodes);
+          continue;
+        }
+        const allowed = TAG_ATTRIBUTES[tag];
         for (const attr of [...node.attributes]) {
           const name = attr.name.toLowerCase();
-          // The wiki allows no styles, and one could lay preview content
-          // over the view's buttons (a shadow root doesn't contain fixed
-          // positioning).
-          if (name.startsWith("on") || name === "style" || name.startsWith("popover")) {
+          if (!GLOBAL_ATTRIBUTES.has(name) && !(allowed && allowed.has(name))) {
             node.removeAttributeNode(attr);
-          } else if (URL_ATTRIBUTES.includes(name)) {
+          } else if (URL_ATTRIBUTES.has(name)) {
             const url = safeUrl(attr.value, base);
             if (url === null) node.removeAttributeNode(attr);
             else attr.value = url;
           }
+        }
+        if (tag === "input") {
+          if ((node.getAttribute("type") || "").toLowerCase() !== "checkbox") {
+            node.remove();
+            continue;
+          }
+          node.setAttribute("disabled", "");
         }
       }
       for (const img of page.querySelectorAll("img")) {
@@ -354,8 +395,10 @@
     }
 
     // A click in a preview reaches here from its shadow root, so the link
-    // is found along the event's path.
-    document.addEventListener("click", (event) => {
+    // is found along the event's path. A middle click (auxclick) is
+    // handled the same way, so it can't open the link behind the host's
+    // back.
+    function onLinkClick(event) {
       const a = event.composedPath().find((node) => linkTarget(node) != null);
       if (!a) return;
       const href = linkTarget(a).trim();
@@ -374,8 +417,11 @@
       event.preventDefault();
       const url = safeUrl(href, document.baseURI);
       if (url === null) return;
-      app.openLink({ url }).catch(() => window.open(url, "_blank", "noopener"));
-    });
+      // If the host won't open it, that's the host's choice to make.
+      app.openLink({ url }).catch(() => {});
+    }
+    document.addEventListener("click", onLinkClick);
+    document.addEventListener("auxclick", onLinkClick);
 
     // How the messages to the model name the change.
     function what() {
@@ -436,6 +482,7 @@
       if (!proposal || finished) return;
       // Discard can't stop a save in flight, so it waits with Save.
       setButtons(false);
+      tried = true;
       setStatus("Saving…");
       try {
         const result = await app.callServerTool({
@@ -454,9 +501,14 @@
               setButtons(true);
               return;
             }
-            // It expired while this try was out, so there's no second try.
-            setStatus("This proposal has expired. Ask for it to be proposed again.");
-            await tellModel(`The user tried to save ${what()}, but it couldn't be saved before the proposal expired.`);
+            // It expired while this try was out, so there's no second try,
+            // and an outage may have saved it.
+            // The error without its "you can try again" ending.
+            let failure = text.slice(0, -RETRY_HINT.length)
+              .replace(/(The change is kept, so|;)\s*$/, "").trim();
+            if (failure && !/[.!?]$/.test(failure)) failure += ".";
+            setStatus(`${failure} The proposal has since expired, so it can't be tried again. Check the page before asking for it to be proposed again.`, "error");
+            await tellModel(`The user tried to save ${what()}, but it failed (${text}), and the proposal expired before it could be tried again. Read the page to see whether it was saved before proposing it again.`);
             return;
           }
           finish();
@@ -481,31 +533,61 @@
           return;
         }
         finish();
+        const revision = page.revision != null ? ` as revision ${page.revision}` : "";
         setStatus(proposal.action === "create"
           ? `Created at ${page.path ?? "?"}.`
-          : `Saved as revision ${page.revision ?? "?"}.`, "ok");
-        await tellModel(`The user saved ${what()}; it is now revision ${page.revision ?? "?"} at path ${page.path ?? proposal.path}.`);
+          : `Saved${revision}.`, "ok");
+        await tellModel(`The user saved ${what()}; it is now${page.revision != null ? ` revision ${page.revision}` : ""} at path ${page.path ?? proposal.path}.`);
       } catch (e) {
         // The save may have gone through and only its answer been lost.
         answerLost = true;
-        setButtons(true);
-        if (!finished) {
-          setStatus(`Couldn't hear back from the server (${e.message || e}). It may have saved; you can try again, and you'll be told if it already has.`, "error");
+        if (finished) {
+          // It expired while this try was out, so it can't be tried again.
+          setStatus("This proposal has expired, but the answer to the last try to save it was lost, so it may have been saved. Check the page before asking for it to be proposed again.");
+          await tellModel(`The user tried to save ${what()}, but the answer was lost and the proposal has since expired, so it may or may not have been saved. Read the page to see whether it was saved before proposing it again.`);
+          return;
         }
+        setButtons(true);
+        setStatus(`Couldn't hear back from the server (${e.message || e}). It may have saved; you can try again, and you'll be told if it already has.`, "error");
       }
     });
 
     $("discard").addEventListener("click", async () => {
       if (!proposal || finished) return;
       finish();
-      setStatus("Discarded. Nothing was saved.");
-      // Drop it on the server too, so the view can't save it if it's shown
-      // again; if that fails, it still expires on its own.
-      app.callServerTool({
-        name: "wiki_discard_edit",
-        arguments: { token: proposal.token },
-      }).catch(() => {});
-      await tellModel(`The user discarded ${what()}; nothing was saved.`);
+      setStatus("Discarding…");
+      // Dropped on the server, so the view can't save it if it's shown
+      // again, nor a save still running put it back. The server says
+      // whether it was still waiting, and whether a try may have saved it:
+      // after a lost answer or an outage, "nothing was saved" may not be
+      // true.
+      let data = null;
+      try {
+        const result = await app.callServerTool({
+          name: "wiki_discard_edit",
+          arguments: { token: proposal.token },
+        });
+        if (!result.isError) data = JSON.parse(rawText(result));
+      } catch (e) {}
+      if (data && data.discarded && !data.maybe_saved) {
+        setStatus("Discarded. Nothing was saved.");
+        await tellModel(`The user discarded ${what()}; nothing was saved.`);
+      } else if (data && data.discarded) {
+        setStatus(data.message);
+        await tellModel(`The user discarded ${what()}, but an earlier try to save it may have gone through. Read the page to see whether it was saved.`);
+      } else if (data || answerLost) {
+        const why = answerLost
+          ? "The answer to an earlier try to save it was lost, so it may have been saved."
+          : "It expired, or was already saved or discarded, perhaps in another view.";
+        setStatus(`It was no longer waiting to be saved. ${why} Check the page.`);
+        await tellModel(`The user tried to discard ${what()}, but it was no longer waiting to be saved. ${why} Read the page to see whether it was saved.`);
+      } else if (tried) {
+        setStatus("Discarded here, but the server couldn't be told, and an earlier try to save it may have gone through. Check the page.");
+        await tellModel(`The user discarded ${what()}, but an earlier try to save it may have gone through. Read the page to see whether it was saved.`);
+      } else {
+        setStatus("Discarded. Nothing was saved. (The server couldn't be told; the proposal expires on its own.)");
+        await tellModel(`The user discarded ${what()}; nothing was saved.`);
+      }
     });
 
     app.ontoolresult = (result) => {

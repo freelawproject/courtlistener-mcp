@@ -522,3 +522,38 @@ class TestUpstreamFingerprint:
             self._fingerprint("search", "500")["fingerprint"]
             != self._fingerprint("search", "502")["fingerprint"]
         )
+
+
+def test_wiki_edit_arguments_are_scrubbed_from_traces():
+    from courtlistener_mcp.exceptions import before_send_transaction
+
+    event = {
+        "contexts": {"trace": {"data": {"mcp.request.argument.token": "t"}}},
+        "spans": [
+            {
+                "data": {
+                    "mcp.request.argument.content": "private page",
+                    "mcp.request.argument.edits": "[...]",
+                    "mcp.request.argument.path": "eng/x",
+                }
+            },
+            {},
+        ],
+    }
+    scrubbed = before_send_transaction(event, {})
+    assert scrubbed["contexts"]["trace"]["data"] == {
+        "mcp.request.argument.token": "[Filtered]"
+    }
+    assert scrubbed["spans"][0]["data"] == {
+        "mcp.request.argument.content": "[Filtered]",
+        "mcp.request.argument.edits": "[Filtered]",
+        "mcp.request.argument.path": "eng/x",
+    }
+
+
+def test_a_session_store_outage_isnt_grouped_as_a_wiki_error():
+    from courtlistener_mcp.exceptions import WikiToolError, before_send
+
+    exc = WikiToolError("down", "wiki_confirm_edit", "store")
+    event = before_send({}, {"exc_info": (type(exc), exc, None)})
+    assert event["fingerprint"] == ["session-store"]
