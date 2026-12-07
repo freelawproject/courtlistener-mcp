@@ -176,6 +176,9 @@
     // Starts a save's error when the proposal is gone (expired, saved or
     // discarded); GONE_MESSAGE in lib/wiki_edits.py.
     const GONE_MESSAGE = "This change is no longer waiting to be saved";
+    // Starts a save's error when a try may have saved it but it can't be
+    // tried again; MAYBE_SAVED_MESSAGE in lib/wiki_edits.py.
+    const MAYBE_SAVED_MESSAGE = "This change may already have been saved";
     const $ = (id) => document.getElementById(id);
     const app = new globalThis.App({ name: "CourtListener wiki edit", version: "0.1.0" });
     let proposal = null;
@@ -465,6 +468,12 @@
               : "It expired, or was already saved or discarded.";
             setStatus(`This change is no longer waiting to be saved. ${maybe} Check the page.`);
             await tellModel(`The user tried to save ${what()}, but it was no longer waiting to be saved. ${maybe} Read the page to see whether it was saved before proposing it again.`);
+            return;
+          }
+          if (text.startsWith(MAYBE_SAVED_MESSAGE)) {
+            // Neither saved nor failed: only the page can say which.
+            setStatus(text);
+            await tellModel(`The user tried to save ${what()}, and it may or may not have been saved: ${text} Read the page to see whether it was saved before proposing it again.`);
             return;
           }
           setStatus(text || "The wiki refused the change.", "error");

@@ -72,11 +72,13 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     """Send a JSON ``POST`` or ``PATCH`` to the wiki's API as the current
     user: a write, or a preview rendered as them. It needs the user's OAuth
     bearer; a refusal comes back as a ``WikiAPIError`` carrying the wiki's
-    own explanation and error code."""
+    own explanation and error code. Redirects aren't followed: httpx would
+    follow most as a body-less ``GET``, whose answer would pass for the
+    write's."""
     token = wiki_oauth_token()
     try:
         async with httpx.AsyncClient(
-            base_url=settings.wiki_base_url, timeout=30, follow_redirects=True
+            base_url=settings.wiki_base_url, timeout=30
         ) as http:
             resp = await http.request(
                 method,
@@ -93,6 +95,14 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
         ) from exc
     if resp.is_success:
         return resp.json()
+    if resp.is_redirect:
+        raise WikiAPIError(
+            f"The wiki refused the change (HTTP {resp.status_code}): it "
+            "answered with a redirect to "
+            f"{resp.headers.get('location', 'another address')} instead.",
+            str(resp.status_code),
+            code="redirect",
+        )
     try:
         error = resp.json()
     except ValueError:

@@ -133,6 +133,9 @@ class WikiProposeEditTool(WikiTool):
 
         path = page_path(arguments["path"], self.name)
         page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
+        # The read may have followed a redirect: save to the page's own
+        # path, since a save isn't redirected.
+        path = page.get("path") or path
         if not page.get("can_edit"):
             raise WikiAPIError("You can't edit this page.", "403")
         base_revision = arguments["base_revision"]
@@ -178,16 +181,24 @@ class WikiProposeEditTool(WikiTool):
 
         # How the page looks now and how it would look, each filled from
         # the data source it would have, for the review view's preview tabs.
+        # Only a data source the save sends can be refused as an argument:
+        # the page's own may no longer be allowed, but it can still be
+        # edited, or taken out.
         old_url = page.get("data_source_url")
         new_url = data_source.get("data_source_url", old_url)
         if new_source == old_source and new_url == old_url:
             old_preview = new_preview = await render_preview(
-                old_source, old_url, self.name
+                old_source, old_url, self.name, strict=False
             )
         else:
             old_preview, new_preview = await asyncio.gather(
-                render_preview(old_source, old_url, self.name),
-                render_preview(new_source, new_url, self.name),
+                render_preview(old_source, old_url, self.name, strict=False),
+                render_preview(
+                    new_source,
+                    new_url,
+                    self.name,
+                    strict="data_source_url" in data_source,
+                ),
             )
 
         token, expires_at = await store_proposal(

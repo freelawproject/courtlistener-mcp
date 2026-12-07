@@ -28,6 +28,12 @@ RETRY_HINT = "The change is kept, so you can try saving again."
 # it doesn't report a failure for a change that may have been saved.
 GONE_MESSAGE = "This change is no longer waiting to be saved"
 
+# Starts the error a save gets when a try may have saved it but it can't
+# be tried again to find out: a create, or a proposal that couldn't be
+# kept. The review view looks for this text too, and reports it as
+# neither saved nor failed.
+MAYBE_SAVED_MESSAGE = "This change may already have been saved"
+
 # The wiki's limits on the text fields it strips and requires.
 TITLE_MAX_LENGTH = 255
 CHANGE_MESSAGE_MAX_LENGTH = 500
@@ -169,22 +175,28 @@ def lf(text: str) -> str:
 
 
 async def render_preview(
-    content: str, data_source_url: str | None, tool_name: str
+    content: str,
+    data_source_url: str | None,
+    tool_name: str,
+    *,
+    strict: bool = True,
 ) -> str | None:
     """*content* rendered to HTML by the wiki as the user would see it, with
     placeholders filled from *data_source_url*; None if it can't be
     rendered, since a missing preview shouldn't stop the edit being
-    reviewed. But a preview the wiki refuses as an invalid request (a data
-    source it doesn't allow) or a rate limit means the save would be
-    refused too, so those are raised: the first as a bad argument to
-    *tool_name*."""
+    reviewed. But a rate limit means the save would be refused too, so it's
+    raised; and so, when *strict*, is a preview the wiki refuses as an
+    invalid request (a data source it doesn't allow), as a bad argument to
+    *tool_name*. Leave *strict* off when the save won't send the data
+    source, as for a page's own, which the wiki may since have stopped
+    allowing: it refuses only the preview, not the save."""
     body = {"content": content}
     if data_source_url:
         body["data_source_url"] = data_source_url
     try:
         return (await wiki_write("POST", "preview/", body))["html"]
     except WikiAPIError as exc:
-        if exc.code == "invalid_request":
+        if strict and exc.code == "invalid_request":
             detail = str(exc).partition(": ")[2] or str(exc)
             raise invalid(
                 detail, tool_name, ["data_source_url"], "wiki_invalid_request"

@@ -5,7 +5,7 @@ import pytest
 
 from courtlistener_mcp.exceptions import WikiAPIError
 from courtlistener_mcp.lib import wiki
-from courtlistener_mcp.lib.wiki import wiki_get
+from courtlistener_mcp.lib.wiki import wiki_get, wiki_write
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
 from tests.helpers import access_token
@@ -130,3 +130,23 @@ async def test_a_refused_write_carries_the_wikis_explanation(
     assert str(exc.value).endswith(message)
     assert exc.value.status == "409"
     assert exc.value.code == code
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_a_redirected_write_is_a_refusal(monkeypatch, status):
+    """Followed, most redirects would turn the write into a GET, whose
+    answer would pass for a save."""
+    methods = []
+
+    def handler(request):
+        methods.append(request.method)
+        if request.url.path.endswith("/moved"):
+            return httpx.Response(200, json={"path": "moved"})
+        return httpx.Response(status, headers={"Location": "/api/v1/moved"})
+
+    serve(monkeypatch, handler, access_token())
+    with pytest.raises(WikiAPIError, match="redirect to /api/v1/moved") as exc:
+        await wiki_write("PATCH", "pages/old", {"content": "x"})
+    assert exc.value.status == str(status)
+    assert exc.value.code == "redirect"
+    assert methods == ["PATCH"]

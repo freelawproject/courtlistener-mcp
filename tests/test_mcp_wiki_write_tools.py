@@ -19,6 +19,7 @@ from courtlistener_mcp.lib.web import asset_path
 from courtlistener_mcp.lib.wiki import page_path, with_refusal_facts
 from courtlistener_mcp.lib.wiki_edits import (
     GONE_MESSAGE,
+    MAYBE_SAVED_MESSAGE,
     PROPOSAL_META_KEY,
     RETRY_HINT,
     apply_edits,
@@ -675,6 +676,8 @@ async def test_a_create_is_retried_only_after_a_rate_limit(
     with pytest.raises(WikiAPIError) as exc:
         await WikiConfirmEditTool().call({"token": token})
     assert str(exc.value).endswith(RETRY_HINT) is kept
+    # Not kept, but not a failure either: the page may have been made.
+    assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE) is not kept
 
 
 class UnavailableSession(InMemorySession):
@@ -741,6 +744,56 @@ class TestStoreOutage:
             "couldn't be kept, so ask for it to be proposed again."
         )
         assert exc.value.code == "locked"
+
+
+@pytest.mark.asyncio
+async def test_saves_to_the_path_the_read_found(sign_in, wiki):
+    """The read follows a redirect from an old path, but the save isn't
+    redirected, so it goes to the page's own path."""
+    wiki.page = PAGE | {"path": "eng/releases"}
+    _, proposal = await propose({"content": "new"})
+    assert proposal["path"] == "eng/releases"
+    await WikiConfirmEditTool().call({"token": proposal["token"]})
+    assert saves(wiki)[0][:2] == ("PATCH", "pages/eng/releases")
+
+
+@pytest.mark.asyncio
+class TestDataSourceNoLongerAllowed:
+    """A page whose data source the wiki has since stopped allowing can
+    still be edited: the wiki refuses that source only when it's sent."""
+
+    @pytest.fixture(autouse=True)
+    def refused_source(self, wiki, monkeypatch):
+        wiki.page = PAGE | {"data_source_url": "https://old.test/x.json"}
+        write = wiki.write
+
+        async def refusing(method, path, body):
+            if path == "preview/" and body.get("data_source_url"):
+                raise WikiAPIError(
+                    "The wiki refused the change (HTTP 400): "
+                    "`data_source_url`: That domain isn't allowed.",
+                    "400",
+                    code="invalid_request",
+                )
+            return await write(method, path, body)
+
+        set_wiki_write(monkeypatch, refusing)
+
+    @pytest.mark.parametrize(
+        "arguments", [{"content": "new"}, {"title": "Releases"}]
+    )
+    async def test_its_content_and_title(self, sign_in, wiki, arguments):
+        _, proposal = await propose(arguments)
+        assert proposal["old_preview"] is None
+
+    async def test_taking_it_out(self, sign_in, wiki):
+        _, proposal = await propose({"data_source_url": ""})
+        assert proposal["old_preview"] is None
+        assert proposal["new_preview"]
+
+    async def test_setting_another_it_refuses(self, sign_in, wiki):
+        with pytest.raises(ToolArgumentValidationError, match="allowed"):
+            await propose({"data_source_url": "https://new.test/x.json"})
 
 
 @pytest.mark.asyncio
@@ -863,8 +916,89 @@ class TestSaveAfterLostAnswer:
             raise WikiAPIError("changed", "409", code="conflict")
 
         set_wiki_write(monkeypatch, conflict)
-        with pytest.raises(WikiAPIError, match="changed"):
+        with pytest.raises(WikiAPIError, match="changed") as exc:
             await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert not str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+
+    async def lose_the_answer(self, wiki, monkeypatch, proposal):
+        """Save *proposal*, but fail as if the answer was lost."""
+
+        async def down(method, path, body):
+            raise WikiAPIError("down", "503")
+
+        set_wiki_write(monkeypatch, down)
+        with pytest.raises(WikiAPIError, match="try saving again"):
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+
+    async def test_a_rename_it_saved_may_have_been_saved(
+        self, sign_in, wiki, monkeypatch
+    ):
+        """A rename moves the page, so the retry finds nothing at the old
+        path: that's no failure."""
+        _, proposal = await propose({"title": "Releases"})
+        await self.lose_the_answer(wiki, monkeypatch, proposal)
+
+        async def gone(method, path, body):
+            raise WikiAPIError("not found", "404", code="not_found")
+
+        set_wiki_write(monkeypatch, gone)
+        with pytest.raises(WikiAPIError) as exc:
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+
+    async def test_a_lock_after_a_lost_answer_may_have_been_saved(
+        self, sign_in, wiki, monkeypatch
+    ):
+        """Once the proposal can't be kept, a lock on the retry doesn't
+        say whether the first try saved it."""
+        session = UnavailableSession(set())
+        set_session(session)
+        _, proposal = await propose({"content": "new"})
+        await self.lose_the_answer(wiki, monkeypatch, proposal)
+        session.failing.add("set")
+
+        async def locked(method, path, body):
+            raise WikiAPIError("locked", "409", code="locked")
+
+        set_wiki_write(monkeypatch, locked)
+        with pytest.raises(WikiAPIError) as exc:
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+
+
+@pytest.mark.asyncio
+class TestMaybeSaved:
+    """A save that may have gone through but can't be tried again is
+    reported as neither saved nor failed."""
+
+    async def fail(self, monkeypatch, status):
+        async def down(method, path, body):
+            raise WikiAPIError("down", status)
+
+        set_wiki_write(monkeypatch, down)
+
+    async def test_an_edit_that_cant_be_kept(self, sign_in, wiki, monkeypatch):
+        session = UnavailableSession(set())
+        set_session(session)
+        _, proposal = await propose({"content": "new"})
+        session.failing.add("set")
+        await self.fail(monkeypatch, "503")
+        with pytest.raises(WikiAPIError) as exc:
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+        assert "couldn't be kept" in str(exc.value)
+
+    async def test_an_edit_that_has_expired(self, sign_in, wiki, monkeypatch):
+        _, proposal = await propose({"content": "new"})
+        await self.fail(monkeypatch, "connection")
+        now = wiki_confirm_edit.time.time()
+        monkeypatch.setattr(
+            wiki_confirm_edit.time, "time", lambda: now + 31 * 60
+        )
+        with pytest.raises(WikiAPIError) as exc:
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+        assert "expired" in str(exc.value)
 
 
 @pytest.mark.asyncio
@@ -877,10 +1011,17 @@ async def test_discarding_drops_the_proposal(sign_in, wiki):
     assert saves(wiki) == []
 
 
-def test_the_view_looks_for_the_gone_message():
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("GONE_MESSAGE", GONE_MESSAGE),
+        ("MAYBE_SAVED_MESSAGE", MAYBE_SAVED_MESSAGE),
+    ],
+)
+def test_the_view_looks_for_the_message(name, value):
     html = asset_path("html/wiki-edit.html").read_text()
-    view = html.split('const GONE_MESSAGE = "', 1)[1].split('"', 1)[0]
-    assert view == GONE_MESSAGE
+    view = html.split(f'const {name} = "', 1)[1].split('"', 1)[0]
+    assert view == value
 
 
 def test_only_an_edit_can_remove_a_data_source():

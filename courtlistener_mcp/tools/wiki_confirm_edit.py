@@ -8,6 +8,7 @@ from courtlistener_mcp.lib.views import WIKI_EDIT_VIEW
 from courtlistener_mcp.lib.wiki import wiki_get, wiki_page_url, wiki_write
 from courtlistener_mcp.lib.wiki_edits import (
     GONE_MESSAGE,
+    MAYBE_SAVED_MESSAGE,
     RETRY_HINT,
     lf,
     save_may_succeed_later,
@@ -80,20 +81,44 @@ class WikiConfirmEditTool(WikiTool):
                 page = await self.page_if_saved(proposal)
                 if page is not None:
                     return self.saved(page)
+            if uncertain and exc.status == "404":
+                # A try that seemed to fail but renamed the page moved it.
+                raise WikiAPIError(
+                    f"{MAYBE_SAVED_MESSAGE}: an earlier try's answer was "
+                    "lost, and the page is no longer at its old path, as "
+                    "it wouldn't be if that try renamed it. Check the page "
+                    "before asking for it to be proposed again.",
+                    exc.status,
+                    code=exc.code,
+                ) from exc
+            # A lock or rate limit refuses before saving; an outage or a
+            # timeout may come after. Either may follow a try that did.
+            may_have_saved = (
+                exc.status == "connection"
+                or exc.status.startswith("5")
+                or (uncertain and save_may_succeed_later(exc, action))
+            )
             # Put it back if the wiki may take it on a second try, for the
             # time it had left.
             left = int(expires_at - time.time())
             if not save_may_succeed_later(exc, action) or left < 1:
+                if may_have_saved:
+                    raise self.maybe_saved(
+                        exc,
+                        "It can't be tried again: a second create could "
+                        "make the page twice."
+                        if action == "create"
+                        else "It has expired, so it can't be tried again.",
+                    ) from exc
                 raise
-            # A lock or rate limit refuses before saving; an outage or a
-            # timeout may come after.
-            maybe_saved = exc.status == "connection" or exc.status.startswith(
-                "5"
-            )
-            kept = {**proposal, "uncertain": uncertain or maybe_saved}
+            kept = {**proposal, "uncertain": may_have_saved}
             try:
                 await session.store_wiki_edit(arguments["token"], kept, left)
             except SessionUnavailableError:
+                if may_have_saved:
+                    raise self.maybe_saved(
+                        exc, "It couldn't be kept to try again."
+                    ) from exc
                 raise WikiAPIError(
                     f"{exc} The change couldn't be kept, so ask for it to "
                     "be proposed again.",
@@ -104,6 +129,18 @@ class WikiConfirmEditTool(WikiTool):
                 f"{exc} {RETRY_HINT}", exc.status, code=exc.code
             ) from exc
         return self.saved(page)
+
+    @staticmethod
+    def maybe_saved(exc: WikiAPIError, why: str) -> WikiAPIError:
+        """The error for a save *exc* leaves in doubt that can't be tried
+        again to settle it, for *why*: reported as neither a save nor a
+        failure, so the user checks the page before it's proposed again."""
+        return WikiAPIError(
+            f"{MAYBE_SAVED_MESSAGE}. {exc} {why} Check the page before "
+            "asking for it to be proposed again.",
+            exc.status,
+            code=exc.code,
+        )
 
     @staticmethod
     def saved(page: dict) -> dict:
