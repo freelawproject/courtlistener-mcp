@@ -11,7 +11,11 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
 from typing import Any, cast
@@ -42,6 +46,21 @@ class LockState(Enum):
     WAITED = "waited"  # acquired after another holder let go
     BUSY = "busy"  # still held when the wait ran out
     UNAVAILABLE = "unavailable"  # the lock store couldn't be reached
+
+
+class _ReleaseOnExit(AbstractAsyncContextManager[LockState]):
+    """Releases the lock without throwing the body's exception into the
+    generator, where contextlib would set its ``__traceback__``: frozen
+    exceptions such as the MCP SDK's ``TokenError`` refuse that."""
+
+    def __init__(self, held: AbstractAsyncContextManager[LockState]) -> None:
+        self._held = held
+
+    async def __aenter__(self) -> LockState:
+        return await self._held.__aenter__()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self._held.__aexit__(None, None, None)
 
 
 def json_default(obj):
@@ -116,13 +135,18 @@ class Session:
     async def _delete(self, key: str) -> None:
         raise NotImplementedError("_delete must be implemented by subclass")
 
-    @asynccontextmanager
-    async def lock(
+    def lock(
         self, name: str, timeout: float, wait: float
-    ) -> AsyncGenerator[LockState]:
+    ) -> AbstractAsyncContextManager[LockState]:
         """Hold *name* for up to *timeout* seconds, waiting up to *wait*
         seconds for it. The lock is held only for ``FREE`` and ``WAITED``."""
-        raise NotImplementedError("lock must be implemented by subclass")
+        return _ReleaseOnExit(self._lock(name, timeout, wait))
+
+    @asynccontextmanager
+    async def _lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[LockState]:
+        raise NotImplementedError("_lock must be implemented by subclass")
         yield LockState.UNAVAILABLE
 
     async def _get_user_scoped(self, suffix: str) -> Any:
@@ -282,7 +306,7 @@ class RedisSession(Session):
         return None
 
     @asynccontextmanager
-    async def lock(
+    async def _lock(
         self, name: str, timeout: float, wait: float
     ) -> AsyncGenerator[LockState]:
         lock = self.client.lock(f"mcp:lock:{name}", timeout=timeout)
@@ -336,7 +360,7 @@ class InMemorySession(Session):
         self._data.pop(key, None)
 
     @asynccontextmanager
-    async def lock(
+    async def _lock(
         self, name: str, timeout: float, wait: float
     ) -> AsyncGenerator[LockState]:
         lock, users = self._locks.get(name, (asyncio.Lock(), 0))
