@@ -19,7 +19,6 @@ from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     apply_edits,
     checked_change,
-    checked_size,
     checked_text,
     checked_title,
     count_lines,
@@ -30,7 +29,6 @@ from courtlistener_mcp.lib.wiki_edits import (
     store_proposal,
     stored_content,
     with_final_newline_of,
-    with_line_endings_of,
     without_nulls,
 )
 from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
@@ -173,7 +171,6 @@ class WikiProposeEditTool(WikiTool):
         )
         # Edits' `new` text ends up in the content, so check it as content.
         checked_text(new_source, "edits", self.name, strip=False)
-        checked_size(new_source, self.name)
         new_title = arguments.get("title", page["title"])
         if new_title != page["title"]:
             checked_title(new_title, self.name)
@@ -242,13 +239,12 @@ class WikiProposeEditTool(WikiTool):
             # already has the whole change.
             proposal["title"] = new_title
         if new_source != old_source:
-            # Sent only when it changes, with the page's own line endings
-            # on the lines it keeps, so its history shows only the lines
-            # that changed.
-            proposal["content"] = await asyncio.to_thread(
-                with_line_endings_of, stored, new_source
+            # Sent only when it changes, with the page's line endings.
+            proposal["content"] = (
+                new_source.replace("\n", "\r\n")
+                if "\r\n" in stored
+                else new_source
             )
-            checked_size(proposal["content"], self.name)
         token, expires_at = await store_proposal(proposal)
         # A big page's diff takes a while; it's worked out off the event
         # loop, so other requests aren't kept waiting.

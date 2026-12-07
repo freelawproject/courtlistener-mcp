@@ -2,7 +2,6 @@
 user), and what the wiki tools share (scope checks, page paths and
 tidying, schema properties)."""
 
-import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -18,12 +17,6 @@ from courtlistener_mcp.exceptions import (
 from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.settings import WIKI_SCOPES, settings
 from courtlistener_mcp.tokens import TokenKind
-
-# How long a write to the wiki may take in all. httpx's timeout is for
-# each phase (connecting, sending, waiting, reading), so one request could
-# take far longer; this keeps a save's answer inside the MCP Apps SDK's
-# 60-second wait for a tool call, so the review view hears how it went.
-WIKI_WRITE_DEADLINE_SECONDS = 40
 
 
 def oauth_sign_in() -> AccessToken | None:
@@ -95,15 +88,12 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     bearer; a refusal comes back as a ``WikiAPIError`` carrying the wiki's
     own explanation and error code. Redirects aren't followed: httpx would
     follow most as a body-less ``GET``, whose answer would pass for the
-    write's. It takes at most ``WIKI_WRITE_DEADLINE_SECONDS``."""
+    write's."""
     token = wiki_oauth_token()
     try:
-        async with (
-            asyncio.timeout(WIKI_WRITE_DEADLINE_SECONDS),
-            httpx.AsyncClient(
-                base_url=settings.wiki_base_url, timeout=30
-            ) as http,
-        ):
+        async with httpx.AsyncClient(
+            base_url=settings.wiki_base_url, timeout=30
+        ) as http:
             resp = await http.request(
                 method,
                 f"/api/v1/{path}",
@@ -123,7 +113,7 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
             f"The wiki could not be reached: {reason(exc)}",
             "unreachable",
         ) from exc
-    except (httpx.HTTPError, TimeoutError) as exc:
+    except httpx.HTTPError as exc:
         # Failed partway, perhaps after the wiki got the request.
         raise WikiAPIError(
             "The connection to the wiki failed before it answered: "
@@ -183,8 +173,6 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
 def reason(exc: Exception) -> str:
     """Why *exc* happened, in a sentence: its message, or for one without
     a message (as timeouts often are), its kind."""
-    if isinstance(exc, TimeoutError):
-        return "it took too long."
     return sentence(str(exc) or type(exc).__name__)
 
 
@@ -200,9 +188,7 @@ ERROR_CODE_DETAILS = {
 def with_refusal_facts(detail: str, error: dict) -> str:
     """The wiki's *detail* with the facts it gives beside it: when an edit
     lock lapses and who holds it, which the detail names only as
-    ``locked_until``, and the revision a stale edit lost to. The holder's
-    name is one they chose, so it's quoted, on one line and kept short:
-    it reaches the model, and shouldn't read as anything but a name."""
+    ``locked_until``, and the revision a stale edit lost to."""
     until = error.get("locked_until")
     if isinstance(until, str):
         try:
@@ -215,24 +201,12 @@ def with_refusal_facts(detail: str, error: dict) -> str:
         else:
             detail = f"{sentence(detail)} The lock lapses at {until}."
     holder = error.get("locked_by")
-    name = (
-        # Without quotes of its own, which could end the one it's in.
-        " ".join(holder.replace("“", "'").replace("”", "'").split())[
-            :HOLDER_NAME_MAX_LENGTH
-        ]
-        if isinstance(holder, str)
-        else ""
-    )
-    if name and detail.startswith("Someone "):
-        detail = f"The wiki user “{name}”" + detail.removeprefix("Someone")
+    if isinstance(holder, str) and holder and detail.startswith("Someone "):
+        detail = holder + detail.removeprefix("Someone")
     revision = error.get("revision")
     if error.get("error") == "conflict" and isinstance(revision, int):
         detail = f"{sentence(detail)} It is now at revision {revision}."
     return detail
-
-
-# How much of an edit lock holder's name is shown.
-HOLDER_NAME_MAX_LENGTH = 80
 
 
 MISSING_WIKI_SCOPES_MESSAGE = (

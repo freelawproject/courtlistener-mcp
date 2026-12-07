@@ -54,14 +54,6 @@
      padding. */
   #new-source, #old-source { padding: 8px 12px; white-space: pre-wrap; }
   .add { background: var(--add-bg); color: var(--add-fg); }
-  .invisible, .trailing {
-    outline: 1px dashed currentColor; border-radius: 2px;
-  }
-  pre span.invisible, pre span.trailing { display: inline; padding: 0; }
-  .notice {
-    margin-bottom: 12px; padding: 8px 12px; font-size: 0.875rem;
-    border: 1px solid var(--del-fg); border-radius: 3px; color: var(--del-fg);
-  }
   .del { background: var(--del-bg); color: var(--del-fg); }
   .hunk, .file { color: var(--muted); }
   .actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
@@ -157,7 +149,6 @@
     </header>
     <div class="meta" id="details"></div>
     <div class="data-source" id="data-source" hidden></div>
-    <div class="notice" id="invisible" hidden>This change has characters that don't show, or that change the direction of the text around them. They're marked in the diff and sources as their code points.</div>
     <div class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="diff" aria-selected="true">Diff</button>
       <button class="tab" role="tab" data-tab="new-preview" aria-selected="false">New preview</button>
@@ -194,82 +185,21 @@
     // Ends a save's error when it failed for good and nothing was saved;
     // PROPOSE_AGAIN in lib/wiki_edits.py.
     const PROPOSE_AGAIN = "Ask for it to be proposed again.";
-    // Starts a save's error when the server's session store failed as it
-    // took the proposal: nothing was sent, but the proposal may be gone.
-    // STORE_FAILED_MESSAGE in lib/wiki_edits.py.
-    const STORE_FAILED_MESSAGE = "The server couldn't read the change from its session store, so nothing was sent to the wiki";
     // How long Discard waits to hear back from the server.
     const DISCARD_WAIT_MS = 20000;
     const $ = (id) => document.getElementById(id);
     const app = new globalThis.App({ name: "CourtListener wiki edit", version: "0.1.0" });
     let proposal = null;
     let finished = false;
-    // Whether a try may have saved it: its answer was lost, or the server
-    // said it may have.
+    // Whether a try may have saved it: its answer was lost, the server
+    // said it may have, or it failed in a way the view doesn't know.
     let maybeSaved = false;
-    // Whether a try failed in a way the view doesn't know, after which a
-    // gone proposal may have been saved.
-    let unknownFailure = false;
-    // Whether a try found the session store down, after which a gone
-    // proposal may have been lost rather than saved.
-    let storeFailed = false;
     // Whether a save is out, waiting for the server's answer.
     let saving = false;
 
-    // Characters that don't show, or that reorder the text around them
-    // (bidi controls), which could make a line read as something other
-    // than what it is. They're shown as their code points, marked, as is
-    // whitespace at the end of a line (two spaces there are a line break
-    // in Markdown).
-    // Joiners (U+200C, U+200D) are left alone: emoji and scripts such as
-    // Persian need them. Tag characters (U+E0000 on) are marked: they can
-    // carry hidden text.
-    const INVISIBLE = /[\u00AD\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
-    let hasInvisible = false;
-
-    // *text* (one line) as nodes, with what doesn't show marked.
-    function visibleLine(text) {
-      const nodes = [];
-      const trailing = /[ \t]+$/.exec(text);
-      const body = trailing ? text.slice(0, trailing.index) : text;
-      let at = 0;
-      for (const m of body.matchAll(INVISIBLE)) {
-        nodes.push(body.slice(at, m.index));
-        const mark = document.createElement("span");
-        mark.className = "invisible";
-        mark.textContent = `<U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`;
-        mark.title = "An invisible or direction-changing character";
-        nodes.push(mark);
-        hasInvisible = true;
-        at = m.index + m[0].length;
-      }
-      nodes.push(body.slice(at));
-      if (trailing) {
-        const mark = document.createElement("span");
-        mark.className = "trailing";
-        mark.textContent = trailing[0].replace(/\t/g, "→").replace(/ /g, "·");
-        mark.title = "Whitespace at the end of the line";
-        nodes.push(mark);
-      }
-      return nodes;
-    }
-
-    // Source text, line by line, with what doesn't show marked.
-    function visibleText(el, text) {
-      el.replaceChildren();
-      (text || "").split("\n").forEach((part, n) => {
-        if (n) el.append("\n");
-        el.append(...visibleLine(part));
-      });
-    }
-
-    // A diff line: its first character is the diff's own (" ", "+" or
-    // "-"), so only the rest is marked, or a blank unchanged line, " ",
-    // would read as trailing whitespace.
     function line(text, cls) {
       const span = document.createElement("span");
-      if (text) span.append(text[0], ...visibleLine(text.slice(1)));
-      else span.textContent = " ";
+      span.textContent = text || " ";
       if (cls) span.className = cls;
       return span;
     }
@@ -335,9 +265,8 @@
         row.textContent = `${label}: ${show(c.old)} → ${show(c.new)}`;
         return row;
       }));
-      visibleText($("new-source"), p.new_source);
-      visibleText($("old-source"), p.old_source ?? "");
-      $("invisible").hidden = !hasInvisible;
+      $("new-source").textContent = p.new_source;
+      $("old-source").textContent = p.old_source ?? "";
       // Relative links resolve as on the page itself: a new page's URL
       // isn't known yet, but it's in the directory.
       const base = p.action === "create" ? `${p.url}/` : p.url;
@@ -581,8 +510,6 @@
     // saved, from what earlier tries found.
     function whyGone() {
       if (maybeSaved) return "An earlier try to save it may have gone through.";
-      if (unknownFailure) return "An earlier try failed in a way that may have saved it.";
-      if (storeFailed) return "It may have been lost when the server's session store failed, before anything was sent from this view, or been saved from another view.";
       return "It expired, was already saved or discarded (perhaps in another view), or the connector was reconnected since.";
     }
 
@@ -632,7 +559,6 @@
         return;
       }
       if (text.startsWith(MAYBE_SAVED_MESSAGE)) maybeSaved = true;
-      if (text.startsWith(STORE_FAILED_MESSAGE)) storeFailed = true;
       if (text.endsWith(RETRY_HINT)) {
         if (!finished) {
           setStatus(text, "error");
@@ -676,7 +602,7 @@
       // An error the server didn't word for the view (a tool missing
       // mid-deploy, say): the proposal may still be waiting, so Save stays,
       // but whether this try reached the wiki isn't known.
-      unknownFailure = true;
+      maybeSaved = true;
       setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
       setButtons(true);
     });
@@ -685,7 +611,7 @@
     // while that try was out (setButtons then keeps Save off).
     function expiredNote() {
       if (!finished) return "";
-      return unknownFailure || maybeSaved
+      return maybeSaved
         ? " The proposal has since expired, and that try may have saved it. Check the page before asking for it to be proposed again."
         : " The proposal has since expired. Ask for it to be proposed again.";
     }
@@ -723,7 +649,7 @@
       } catch (e) {
         failure = e.message || String(e);
       }
-      const maybe = maybeSaved || unknownFailure;
+      const maybe = maybeSaved;
       if (data && data.discarded && !(data.maybe_saved || maybe)) {
         setStatus("Discarded. Nothing was saved.");
         await tellModel(`The user discarded ${what()}; nothing was saved.`);

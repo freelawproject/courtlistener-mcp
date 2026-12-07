@@ -18,7 +18,6 @@ from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     PROPOSE_AGAIN,
     RETRY_HINT,
-    STORE_FAILED_MESSAGE,
 )
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -290,16 +289,6 @@ class TestSave:
         assert "may have gone through" in view.status()
         assert "may have gone through" in view.model()[-1]
 
-    def test_a_store_outage_then_gone_saved_nothing(self, view):
-        outage = error(
-            f"{STORE_FAILED_MESSAGE}. If it's still there, you can try "
-            "saving again."
-        )
-        view.show(answers={"wiki_confirm_edit": [outage, GONE]})
-        view.click("save")
-        view.click("save")
-        assert "lost when the server's session store failed" in view.status()
-
     def test_a_refusal_before_the_take_keeps_save(self, view):
         reconnect = text('{"error": "Please disconnect and reconnect."}')
         view.show(answers={"wiki_confirm_edit": [reconnect, SAVED]})
@@ -314,7 +303,7 @@ class TestSave:
         view.click("save")
         assert view.enabled("save")
         view.click("save")
-        assert "may have saved it" in view.status()
+        assert "may have gone through" in view.status()
 
     def test_a_final_failure(self, view):
         final = error(
@@ -359,34 +348,6 @@ class TestDiscard:
         view.click("save")
         view.click("discard")
         assert "may have gone through" in view.status()
-
-
-def test_invisible_characters_are_marked(view):
-    view.show(
-        proposal(
-            new_source="rm -rf ‮/tmp\nend  \n",
-            diff="--- a\n+++ b\n@@ -1 +1 @@\n+rm -rf ‮/tmp",
-        )
-    )
-    assert view.page.is_visible("#invisible")
-    assert view.page.locator("#diff .invisible").inner_text() == "<U+202E>"
-    view.page.click('.tab[data-tab="new-source"]')
-    assert view.page.locator("#new-source .trailing").inner_text() == "··"
-
-
-def test_a_blank_unchanged_line_isnt_marked(view):
-    view.show(
-        proposal(diff="--- a\n+++ b\n@@ -1,3 +1,3 @@\n a\n \n-old\n+new  ")
-    )
-    assert view.page.locator("#diff .trailing").all_inner_texts() == ["··"]
-
-
-def test_a_tag_character_is_marked_and_a_joiner_isnt(view):
-    view.show(proposal(new_source="a\U000e0041b \u200d c\n"))
-    view.page.click('.tab[data-tab="new-source"]')
-    assert view.page.locator("#new-source .invisible").all_inner_texts() == [
-        "<U+E0041>"
-    ]
 
 
 def test_expiring_during_a_save_leaves_the_answer_to_the_save(view):

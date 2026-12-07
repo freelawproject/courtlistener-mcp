@@ -2,8 +2,6 @@
 applying edits to a page's source, rendering previews, and the proposal
 the review view is sent."""
 
-import difflib
-import json
 import re
 import secrets
 import time
@@ -39,15 +37,6 @@ RETRY_HINT = "The change is kept, so you can try saving again."
 # before the proposal was taken (a sign-in to renew, say), so Save stays.
 PROPOSE_AGAIN = "Ask for it to be proposed again."
 
-# Starts the error a save gets when the session store failed as the
-# proposal was taken out: nothing reached the wiki, but the proposal may
-# be gone. The review view looks for this text, so it doesn't later
-# report a gone proposal as perhaps saved.
-STORE_FAILED_MESSAGE = (
-    "The server couldn't read the change from its session store, so "
-    "nothing was sent to the wiki"
-)
-
 # Starts the error a save gets when its proposal is gone: it expired, or
 # was saved or discarded already. The review view looks for this text, so
 # it doesn't report a failure for a change that may have been saved.
@@ -67,12 +56,6 @@ DATA_SOURCE_URL_MAX_LENGTH = 500
 # when the directory already has the slug. (wiki#204 makes the wiki cut a
 # slug down to fit instead, after which only an empty slug fails.)
 SLUG_MAX_LENGTH = 255 - len("-99")
-
-# The largest request body the wiki reads: Django's default
-# DATA_UPLOAD_MAX_MEMORY_SIZE, which it doesn't change. A bigger one gets
-# an HTML 400. Room is left for the fields beside the content.
-REQUEST_MAX_BYTES = 2_621_440
-REQUEST_ROOM_BYTES = 8_192
 
 # Part of the wiki's detail when it refuses an edit the page already has,
 # a check it makes before any other, a lock or a stale revision included.
@@ -287,22 +270,6 @@ def already_saved(exc: WikiAPIError) -> bool:
     )
 
 
-def checked_size(content: str, tool_name: str, field: str = "content") -> None:
-    """Refuse *content* that would make a request bigger than the wiki
-    reads, which it would refuse on save, after the user had reviewed it.
-    Measured as JSON, as it's sent."""
-    size = len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
-    if size > REQUEST_MAX_BYTES - REQUEST_ROOM_BYTES:
-        limit = (REQUEST_MAX_BYTES - REQUEST_ROOM_BYTES) // 1024
-        raise invalid(
-            f"The page source is {size // 1024:,} KiB as sent; the wiki "
-            f"takes at most {limit:,} KiB.",
-            tool_name,
-            [field],
-            "text_too_long",
-        )
-
-
 def count_lines(n: int) -> str:
     return f"{n} line" if n == 1 else f"{n} lines"
 
@@ -430,64 +397,6 @@ def stored_content(preview: dict | None, content: str) -> str:
     if not isinstance(normalized, str):
         return expand_tabs(content)
     return with_final_newline_of(content, lf(normalized))
-
-
-def with_line_endings_of(stored: str, new: str) -> str:
-    """*new*, an edit of *stored* with LF line endings, with *stored*'s own
-    line endings: each line kept from *stored*, or put in place of one, has
-    the ending that line had there, and each added line the ending most of
-    *stored*'s lines have. So a page stored with CRLFs, or with a mix,
-    shows only the lines that changed in its history, as in the review
-    view's diff. The lines both start and end with are paired directly, so
-    only the part between is matched, as a diff does (in time that grows
-    faster than its length)."""
-    if "\r\n" not in stored:
-        return new
-    crlf = stored.count("\r\n") * 2 >= stored.count("\n")
-    old = stored.split("\n")
-    # Each of *stored*'s lines, as its LF form has it, and whether a CRLF
-    # ended it; its last has no ending.
-    old_lines = [
-        line[:-1] if n < len(old) - 1 and line.endswith("\r") else line
-        for n, line in enumerate(old)
-    ]
-    old_crlf = [
-        n < len(old) - 1 and line.endswith("\r") for n, line in enumerate(old)
-    ]
-    new_lines = new.split("\n")
-    endings = [crlf] * len(new_lines)
-
-    def keep(i: int, j: int) -> None:
-        # *stored*'s last line had no ending to keep.
-        if i < len(old) - 1:
-            endings[j] = old_crlf[i]
-
-    # The lines they start and end with alike.
-    head = 0
-    limit = min(len(old_lines), len(new_lines))
-    while head < limit and old_lines[head] == new_lines[head]:
-        keep(head, head)
-        head += 1
-    tail = 0
-    while tail < limit - head and old_lines[-1 - tail] == new_lines[-1 - tail]:
-        keep(len(old_lines) - 1 - tail, len(new_lines) - 1 - tail)
-        tail += 1
-    # The part between, matched as a diff would match it.
-    matcher = difflib.SequenceMatcher(
-        None,
-        old_lines[head : len(old_lines) - tail],
-        new_lines[head : len(new_lines) - tail],
-    )
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag in ("equal", "replace"):
-            for k in range(min(i2 - i1, j2 - j1)):
-                keep(head + i1 + k, head + j1 + k)
-    return "\n".join(
-        line + "\r" if ending and n < len(new_lines) - 1 else line
-        for n, (line, ending) in enumerate(
-            zip(new_lines, endings, strict=True)
-        )
-    )
 
 
 def with_final_newline_of(old: str, new: str) -> str:

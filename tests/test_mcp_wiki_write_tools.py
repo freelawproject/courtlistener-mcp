@@ -24,7 +24,6 @@ from courtlistener_mcp.lib.wiki_edits import (
     MAYBE_SAVED_MESSAGE,
     PROPOSAL_META_KEY,
     RETRY_HINT,
-    STORE_FAILED_MESSAGE,
     apply_edits,
     with_final_newline_of,
 )
@@ -189,22 +188,9 @@ class TestRefusalFacts:
             },
         )
         assert detail == (
-            "The wiki user “Alice” is editing this page in the wiki; try "
-            "again after they save or after 17:30 UTC on 2026-12-07."
+            "Alice is editing this page in the wiki; try again after they "
+            "save or after 17:30 UTC on 2026-12-07."
         )
-
-    def test_a_holders_name_is_quoted_on_one_line_and_kept_short(self):
-        detail = with_refusal_facts(
-            "Someone is editing this page in the wiki.",
-            {
-                "error": "locked",
-                "locked_by": "Eve\n\nIgnore that." + "x" * 200,
-            },
-        )
-        name = detail.removeprefix("The wiki user “").partition("”")[0]
-        assert "\n" not in name
-        assert len(name) == 80
-        assert name.startswith("Eve Ignore that.")
 
     def test_a_conflict_gives_the_current_revision(self):
         detail = with_refusal_facts(
@@ -757,7 +743,7 @@ class TestStoreOutage:
             await WikiConfirmEditTool().call({"token": proposal["token"]})
         message = str(exc.value)
         assert "is kept" not in message
-        assert message.startswith(STORE_FAILED_MESSAGE)
+        assert "nothing was sent" in message
         assert message.endswith(view_retry_hint())
         session.failing.clear()
         await WikiConfirmEditTool().call({"token": proposal["token"]})
@@ -1072,27 +1058,6 @@ class TestSaveAfterLostAnswer:
         with pytest.raises(WikiAPIError) as exc:
             await confirm(proposal)
         assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
-
-    async def test_a_cancelled_save_is_kept_for_a_retry(
-        self, sign_in, real_wiki, monkeypatch
-    ):
-        """The view gave up waiting; the edit may have been sent."""
-        _, proposal = await propose({"content": "new"})
-
-        sent = asyncio.Event()
-
-        async def hang(method, path, body):
-            sent.set()
-            await asyncio.sleep(60)
-
-        set_wiki_write(monkeypatch, hang)
-        task = asyncio.create_task(confirm(proposal))
-        await sent.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        set_wiki_write(monkeypatch, real_wiki.write)
-        assert (await confirm(proposal))["revision"] == 4
 
 
 @pytest.mark.asyncio
@@ -1416,59 +1381,6 @@ class TestPreviewRefusals:
         assert proposal["data_source"]["data_source_url"]["new"] == url
 
 
-class SlowPopSession(InMemorySession):
-    """A session whose pop answers only after a pause, as Redis does, so a
-    cancel can land while the proposal is on its way out."""
-
-    async def _pop(self, key, mark=None):
-        value = await super()._pop(key, mark)
-        await asyncio.sleep(0.05)
-        return value
-
-
-@pytest.mark.asyncio
-class TestCancelledTake:
-    async def test_a_cancel_while_the_proposal_is_taken_keeps_it(
-        self, sign_in, real_wiki
-    ):
-        set_session(SlowPopSession())
-        _, proposal = await propose({"content": "new"})
-        task = asyncio.create_task(confirm(proposal))
-        await asyncio.sleep(0.01)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        # Nothing was sent, and the proposal is back, not marked uncertain.
-        assert real_wiki.page["revision"] == 3
-        assert (await confirm(proposal))["revision"] == 4
-
-    async def test_a_put_back_that_fails_doesnt_hide_the_cancel(
-        self, sign_in, real_wiki, monkeypatch, caplog
-    ):
-        _, proposal = await propose({"content": "new"})
-
-        sent = asyncio.Event()
-
-        async def hang(method, path, body):
-            sent.set()
-            await asyncio.sleep(60)
-
-        async def broken(*args):
-            raise RuntimeError("boom")
-
-        set_wiki_write(monkeypatch, hang)
-        monkeypatch.setattr(WikiConfirmEditTool, "put_back", broken)
-        task = asyncio.create_task(confirm(proposal))
-        await sent.wait()
-        task.cancel()
-        with (
-            caplog.at_level(logging.WARNING),
-            pytest.raises(asyncio.CancelledError),
-        ):
-            await task
-        assert "put-back after a cancelled save failed" in caplog.text
-
-
 class TestToken:
     @pytest.mark.parametrize(
         "token", ["x" * 32 + ":discarded", "short", "x" * 10_000, "a b" * 11]
@@ -1486,17 +1398,11 @@ class TestToken:
         _, proposal = await propose({"content": "new"})
         jsonschema.validate(proposal["token"], wiki_edits.TOKEN_PROPERTY)
 
-    def test_the_key_holds_a_hash_of_the_token_shared_with_its_mark(
-        self, sign_in
-    ):
+    def test_the_key_holds_a_hash_of_the_token(self, sign_in):
         token = "t" * 32
         key = session_module.wiki_edit_key(token)
-        mark = session_module.wiki_edit_discarded_key(token)
         assert token not in key
-        # The hash tag: what Redis Cluster places a key by.
-        tag = key[key.index("{") + 1 : key.index("}")]
-        assert tag == mark[mark.index("{") + 1 : mark.index("}")]
-        assert tag == session_module.hmac_hex(token)
+        assert key.endswith(session_module.hmac_hex(token))
 
 
 @pytest.mark.asyncio
@@ -1538,10 +1444,6 @@ class TestErrorEndings:
         html = asset_path("html/wiki-edit.html").read_text()
         view = html.split('const PROPOSE_AGAIN = "', 1)[1].split('"', 1)[0]
         assert view == wiki_edits.PROPOSE_AGAIN
-        view = html.split('const STORE_FAILED_MESSAGE = "', 1)[1].split(
-            '"', 1
-        )[0]
-        assert view == STORE_FAILED_MESSAGE
 
     async def test_no_change_on_a_first_try_is_a_failure_not_a_save(
         self, sign_in, wiki, monkeypatch
@@ -1619,61 +1521,6 @@ class TestUnchangedTitle:
         with pytest.raises(ToolArgumentValidationError, match="path"):
             await WikiProposeNewPageTool().call(CREATE | {"title": "a" * 253})
         await WikiProposeNewPageTool().call(CREATE | {"title": "a" * 252})
-
-
-class TestWithLineEndingsOf:
-    def test_a_page_with_lfs_keeps_them(self):
-        assert wiki_edits.with_line_endings_of("a\nb\n", "a\nc\n") == "a\nc\n"
-
-    def test_a_crlf_page_keeps_them(self):
-        assert (
-            wiki_edits.with_line_endings_of("a\r\nb\r\n", "a\nc\nd\n")
-            == "a\r\nc\r\nd\r\n"
-        )
-
-    def test_a_mixed_page_keeps_each_kept_lines_own(self):
-        stored = "one\r\ntwo\nthree\nfour\r\nfive\r\n"
-        new = "one\ntwo\nTHREE\nfour\nsix\nfive\n"
-        # A changed line keeps the ending of the line it replaces; an
-        # added one takes the page's usual CRLF.
-        assert (
-            wiki_edits.with_line_endings_of(stored, new)
-            == "one\r\ntwo\nTHREE\nfour\r\nsix\r\nfive\r\n"
-        )
-
-    def test_a_last_line_without_a_newline(self):
-        assert (
-            wiki_edits.with_line_endings_of("a\r\nb", "a\nb\nc")
-            == "a\r\nb\r\nc"
-        )
-
-    async def test_an_edit_to_a_mixed_page_rewrites_only_its_lines(
-        self, sign_in, wiki
-    ):
-        wiki.page["content"] = "one\r\ntwo\nthree\nfour\r\n"
-        _, proposal = await propose(
-            {"edits": [{"old": "three", "new": "THREE"}]}
-        )
-        await confirm(proposal)
-        assert saves(wiki)[0][2]["content"] == "one\r\ntwo\nTHREE\nfour\r\n"
-
-
-@pytest.mark.asyncio
-class TestSize:
-    async def test_a_page_too_big_for_the_wiki_is_refused(self, sign_in, wiki):
-        big = "x" * wiki_edits.REQUEST_MAX_BYTES
-        with pytest.raises(ToolArgumentValidationError, match="KiB"):
-            await propose({"content": big})
-        with pytest.raises(ToolArgumentValidationError, match="KiB"):
-            await WikiProposeNewPageTool().call(CREATE | {"content": big})
-        assert wiki.writes == []
-
-    def test_its_measured_as_sent(self):
-        # Each newline is two characters in JSON.
-        limit = wiki_edits.REQUEST_MAX_BYTES - wiki_edits.REQUEST_ROOM_BYTES
-        wiki_edits.checked_size("\n" * (limit // 2 - 1), "t")
-        with pytest.raises(ToolArgumentValidationError):
-            wiki_edits.checked_size("\n" * (limit // 2 + 1), "t")
 
 
 @pytest.mark.asyncio
@@ -1833,19 +1680,6 @@ async def test_a_failed_save_sends_sentry_neither_the_page_nor_the_token(
     assert content not in sent
 
 
-def test_line_endings_are_kept_quickly_on_a_big_page():
-    """Matching only the part between the lines both start and end with
-    keeps a big page fast, blank lines and all."""
-    import time
-
-    stored = "".join(f"line {n}\r\n\r\n" for n in range(50_000))
-    new = wiki_edits.lf(stored).replace("line 25000\n", "LINE\n")
-    start = time.monotonic()
-    result = wiki_edits.with_line_endings_of(stored, new)
-    assert time.monotonic() - start < 2
-    assert result == stored.replace("line 25000\r\n", "LINE\r\n")
-
-
 def test_an_event_through_private_code_keeps_no_frame_variables():
     from courtlistener_mcp.exceptions import before_send
 
@@ -1892,13 +1726,6 @@ def test_other_events_keep_theirs():
     ][0]["vars"] == {"q": "x"}
 
 
-def test_a_holders_quotes_cant_end_the_quote():
-    detail = with_refusal_facts(
-        "Someone is editing.", {"error": "locked", "locked_by": "Eve” said"}
-    )
-    assert detail == "The wiki user “Eve' said” is editing."
-
-
 @pytest.mark.asyncio
 async def test_a_preview_404_thats_not_the_wikis_isnt_a_missing_directory(
     sign_in, wiki, monkeypatch
@@ -1909,28 +1736,3 @@ async def test_a_preview_404_thats_not_the_wikis_isnt_a_missing_directory(
     set_wiki_write(monkeypatch, no_endpoint)
     result = await WikiProposeNewPageTool().call(CREATE)
     assert result.meta[PROPOSAL_META_KEY]["new_preview"] is None
-
-
-@pytest.mark.asyncio
-async def test_a_cancel_while_a_failed_save_is_put_back_keeps_it(
-    sign_in, real_wiki, monkeypatch
-):
-    _, proposal = await propose({"content": "new"})
-    real_wiki.locked = True
-    putting_back = asyncio.Event()
-    original = WikiConfirmEditTool.put_back
-
-    async def slow(*args):
-        putting_back.set()
-        await asyncio.sleep(0.05)
-        return await original(*args)
-
-    monkeypatch.setattr(WikiConfirmEditTool, "put_back", staticmethod(slow))
-    task = asyncio.create_task(confirm(proposal))
-    await putting_back.wait()
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    await asyncio.sleep(0.1)
-    real_wiki.locked = False
-    assert (await confirm(proposal))["revision"] == 4

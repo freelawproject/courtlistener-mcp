@@ -12,7 +12,6 @@ from courtlistener_mcp.lib.wiki import (
 from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     checked_change,
-    checked_size,
     count_lines,
     invalid,
     lf,
@@ -112,7 +111,6 @@ class WikiProposeNewPageTool(WikiTool):
         # own normalization gives them, its tabs expanded, and in that
         # normalized form if the preview gives it.
         content = stored_content(None, lf(arguments["content"]))
-        checked_size(content, self.name)
         # The preview checks the directory as the create will, if the
         # wiki takes it there: a missing one, or one the user can't
         # create pages in, is refused now rather than at Create.

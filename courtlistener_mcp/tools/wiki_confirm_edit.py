@@ -1,7 +1,4 @@
-import asyncio
-import logging
 import time
-from collections.abc import Awaitable
 from urllib.parse import quote
 
 from mcp.types import ToolAnnotations
@@ -23,7 +20,6 @@ from courtlistener_mcp.lib.wiki_edits import (
     MAYBE_SAVED_MESSAGE,
     PROPOSE_AGAIN,
     RETRY_HINT,
-    STORE_FAILED_MESSAGE,
     TOKEN_PROPERTY,
     already_saved,
     may_have_saved,
@@ -31,17 +27,6 @@ from courtlistener_mcp.lib.wiki_edits import (
 )
 from courtlistener_mcp.session import get_session
 from courtlistener_mcp.tools.base import WikiTool
-
-logger = logging.getLogger(__name__)
-
-# How long a save waits to read back a page an earlier try saved: it's
-# saved either way, and the answer has to reach the review view within the
-# MCP Apps SDK's 60-second wait, after the save's own.
-READ_BACK_SECONDS = 10
-
-# Put-backs still running after the call that started them was cancelled,
-# kept so they aren't garbage collected before they finish.
-_put_backs: set[asyncio.Task] = set()
 
 
 class WikiConfirmEditTool(WikiTool):
@@ -72,7 +57,15 @@ class WikiConfirmEditTool(WikiTool):
 
     async def call_wiki(self, arguments: dict) -> dict:
         token = arguments["token"]
-        proposal = await self.take(token)
+        try:
+            proposal = await get_session().pop_wiki_edit(token)
+        except SessionUnavailableError as exc:
+            # The pop may or may not have run, so promise nothing: a
+            # second try either saves it or finds it gone.
+            raise SessionStoreError(
+                "The change couldn't be read just now, so nothing was sent "
+                "to the wiki. If it's still there, you can try saving again."
+            ) from exc
         if proposal is None:
             raise WikiAPIError(
                 f"{GONE_MESSAGE}: it expired, was already saved or "
@@ -94,17 +87,6 @@ class WikiConfirmEditTool(WikiTool):
                 page = await wiki_write(
                     "PATCH", f"pages/{quote(path, safe='/')}", body
                 )
-        except asyncio.CancelledError:
-            # The request was cancelled, as when the host's connection
-            # drops (a cancel the host sends later doesn't reach this
-            # call, which runs statelessly). The edit may have been sent,
-            # so it's put back, for a retry to settle.
-            if action != "create":
-                await self.finish_despite_cancel(
-                    self.put_back(token, proposal, expires_at, True),
-                    "a cancelled save",
-                )
-            raise
         except WikiAPIError as exc:
             if uncertain and already_saved(exc):
                 # The wiki makes that check first, so the page has the
@@ -123,13 +105,7 @@ class WikiConfirmEditTool(WikiTool):
                     exc.status,
                     code=exc.code,
                 ) from exc
-            # Shielded, so a cancel meanwhile can't lose the proposal: the
-            # put-back finishes in the background.
-            kept = self.held(
-                self.put_back(token, proposal, expires_at, maybe),
-                "a failed save",
-            )
-            match await asyncio.shield(kept):
+            match await self.put_back(token, proposal, expires_at, maybe):
                 case "kept" if maybe:
                     raise WikiAPIError(
                         f"{MAYBE_SAVED_MESSAGE}. {sentence(str(exc))} If it "
@@ -165,84 +141,6 @@ class WikiConfirmEditTool(WikiTool):
                 "bad_response",
             )
         return self.saved(page)
-
-    async def take(self, token: str) -> dict | None:
-        """The proposal *token*, taken out of the store so it's saved only
-        once; None if it's gone. A cancel can't lose it: the store may
-        already have handed it over, so it's put back once it arrives."""
-        pop = asyncio.ensure_future(get_session().pop_wiki_edit(token))
-        try:
-            return await asyncio.shield(pop)
-        except asyncio.CancelledError:
-            await self.finish_despite_cancel(
-                self.put_back_when_taken(token, pop), "a cancelled take"
-            )
-            raise
-        except SessionUnavailableError as exc:
-            # The store may or may not have handed it over, so promise
-            # nothing: a second try either saves it or finds it gone.
-            raise SessionStoreError(
-                f"{STORE_FAILED_MESSAGE}. If it's still there, you can try "
-                "saving again."
-            ) from exc
-
-    @classmethod
-    async def put_back_when_taken(
-        cls, token: str, pop: Awaitable[dict | None]
-    ) -> str:
-        """Put back the proposal *pop* takes for *token*, once it does."""
-        proposal = await pop
-        if proposal is None:
-            return "gone"
-        return await cls.put_back(
-            token,
-            proposal,
-            proposal.get("expires_at", 0),
-            proposal.get("uncertain", False),
-        )
-
-    @staticmethod
-    def held(work: Awaitable[str], what: str) -> asyncio.Task:
-        """*work*, a put-back after *what*, as a task kept until it's done,
-        so it finishes even if the call waiting for it is cancelled, and
-        logged if it fails or doesn't keep the proposal."""
-
-        def done(task: asyncio.Task) -> None:
-            _put_backs.discard(task)
-            if task.cancelled():
-                logger.warning("The put-back after %s was cancelled.", what)
-            elif (exc := task.exception()) is not None:
-                logger.warning(
-                    "The put-back after %s failed.", what, exc_info=exc
-                )
-            elif task.result() != "kept":
-                logger.info(
-                    "The put-back after %s didn't keep it: %s.",
-                    what,
-                    task.result(),
-                )
-
-        task = asyncio.ensure_future(work)
-        _put_backs.add(task)
-        task.add_done_callback(done)
-        return task
-
-    @classmethod
-    async def finish_despite_cancel(
-        cls, work: Awaitable[str], what: str
-    ) -> None:
-        """Let *work*, a put-back after *what*, finish though the call that
-        started it was cancelled (see ``held``). It's waited for if the
-        cancel came once, as from ``Task.cancel``, so a retry finds it done;
-        a cancel scope that cancels again at once (anyio's, as the MCP SDK
-        uses) leaves it to finish in the background. Either way the caller
-        goes on to raise its cancellation, whatever *work* raised."""
-        task = cls.held(work, what)
-        try:
-            await asyncio.shield(task)
-        except (Exception, asyncio.CancelledError):
-            # Logged when it's done.
-            pass
 
     @staticmethod
     async def put_back(
@@ -299,11 +197,8 @@ class WikiConfirmEditTool(WikiTool):
         without its revision if the page can't be read back."""
         page = None
         try:
-            async with asyncio.timeout(READ_BACK_SECONDS):
-                page = await wiki_get(
-                    f"pages/{quote(path, safe='/')}", raw="true"
-                )
-        except (WikiAPIError, ValueError, TimeoutError):
+            page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
+        except (WikiAPIError, ValueError):
             pass
         if not isinstance(page, dict) or not isinstance(page.get("path"), str):
             page = {"path": path, "title": proposal.get("title")}
