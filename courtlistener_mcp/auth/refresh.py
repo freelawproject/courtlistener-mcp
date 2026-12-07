@@ -15,11 +15,15 @@ from pydantic import BaseModel
 # off and retry. After that the old token is refused, but its grant lives on.
 REFRESH_REPLAY_SECONDS = 300
 
-# How long a duplicate waits for the refresh in flight: longer than
-# UPSTREAM_TIMEOUT_SECONDS, shorter than the load balancers' 60-second idle
-# timeout. The lock outlasts both.
+# How long a duplicate waits for the refresh in flight before it gets a 503
+# with Retry-After: shorter than the load balancers' 60-second idle timeout
+# (AWS's default). Once the refresh finishes, the retry gets its tokens from
+# the replay.
 REFRESH_WAIT_SECONDS = 57
-REFRESH_LOCK_SECONDS = 90
+# How long a refresh holds its lock: longer than it can wait to connect to
+# CourtListener and for its answer, so no duplicate reaches CourtListener
+# while the first refresh still waits.
+REFRESH_LOCK_SECONDS = 270
 
 
 class RefreshPending(Exception):
