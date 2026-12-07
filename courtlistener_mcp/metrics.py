@@ -92,6 +92,7 @@ OUTCOMES = (
     "unauthorized",
     "rate_limited",
     "api_error",
+    "store_unavailable",
     "upstream_error",
     "error",
 )
@@ -110,6 +111,11 @@ def error_outcome(exc: BaseException) -> str:
     if isinstance(exc, WikiToolError):
         if exc.status == "401":
             return "unauthorized"
+        if exc.status == "429":
+            return "rate_limited"
+        if exc.status == "store":
+            # The server's own session store, not the wiki.
+            return "store_unavailable"
         if exc.status.isdigit() and int(exc.status) < 500:
             return "api_error"
         return "upstream_error"

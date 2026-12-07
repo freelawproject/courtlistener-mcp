@@ -457,3 +457,25 @@ class TestRedisActiveUsers:
         )
         assert run(session.mark_active("u1", "oauth", TODAY)) is False
         assert run(session.active_users("oauth", 7, TODAY)) is None
+
+
+class TestRedisPop:
+    def test_gets_and_deletes_in_one_transaction(self):
+        """So two callers can't both get a proposed wiki edit."""
+        pipe = MagicMock(
+            execute=AsyncMock(return_value=['{"path": "eng"}', 1])
+        )
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key", degrade=False)) == '{"path": "eng"}'
+        session._client.pipeline.assert_called_once_with(transaction=True)
+        pipe.get.assert_called_once_with("key")
+        pipe.delete.assert_called_once_with("key")
+
+    def test_a_missing_key_is_none(self):
+        pipe = MagicMock(execute=AsyncMock(return_value=[None, 0]))
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key", degrade=False)) is None

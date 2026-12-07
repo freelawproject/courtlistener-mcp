@@ -3,6 +3,7 @@ user), and what the wiki tools share (scope checks, page paths and
 tidying, schema properties)."""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -101,12 +102,37 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     detail = error.get("detail")
     if not isinstance(detail, str):
         detail = json.dumps(error) if error else resp.text[:500]
+    detail = with_refusal_facts(detail, error)
     code = error.get("error")
     raise WikiAPIError(
         f"The wiki refused the change (HTTP {resp.status_code}): {detail}",
         str(resp.status_code),
         code=code if isinstance(code, str) else None,
     )
+
+
+def with_refusal_facts(detail: str, error: dict) -> str:
+    """The wiki's *detail* with the facts it gives beside it: when an edit
+    lock lapses and who holds it, which the detail names only as
+    ``locked_until``, and the revision a stale edit lost to."""
+    until = error.get("locked_until")
+    if isinstance(until, str):
+        try:
+            when = datetime.fromisoformat(until.replace("Z", "+00:00"))
+            until = when.astimezone(UTC).strftime("%H:%M UTC on %Y-%m-%d")
+        except ValueError:
+            pass
+        if "locked_until" in detail:
+            detail = detail.replace("locked_until", until)
+        else:
+            detail += f" The lock lapses at {until}."
+    holder = error.get("locked_by")
+    if isinstance(holder, str) and holder and detail.startswith("Someone "):
+        detail = holder + detail.removeprefix("Someone")
+    revision = error.get("revision")
+    if error.get("error") == "conflict" and isinstance(revision, int):
+        detail += f" It is now at revision {revision}."
+    return detail
 
 
 MISSING_WIKI_SCOPES_MESSAGE = (
@@ -175,30 +201,41 @@ def page_path(
     path = path.strip("/")
     if not path:
         raise invalid(f"`{argument}` must name a wiki {what}.")
+    if any(segment in (".", "..") for segment in path.split("/")):
+        # The client would resolve them, sending the request outside
+        # `pages/` on the wiki's API.
+        raise invalid(f"`{argument}` can't contain `.` or `..` segments.")
     return path
 
 
-# Input schema for a page's data source, which fills its `[[ key ]]`
-# placeholders; shared by the create and edit tools.
 DATA_SOURCE_FIELDS = ("data_source_url", "data_source_ttl")
-DATA_SOURCE_PROPERTIES = {
-    "data_source_url": {
-        "type": "string",
-        "description": (
-            "The page's data source: a URL returning JSON whose values "
-            "fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for "
-            'nested keys). Only domains the wiki allows work. `""` '
-            "removes it."
-        ),
-    },
-    "data_source_ttl": {
-        "type": "integer",
-        "minimum": 10,
-        "maximum": 86400,
-        "description": "Seconds to cache the data source's response, "
-        "from 10 to 86400 (a day); 300 by default.",
-    },
-}
+
+
+def data_source_properties(*, editing: bool) -> dict:
+    """Input schema for a page's data source, which fills its `[[ key ]]`
+    placeholders, as the create tool (*editing* false) or the edit tool
+    takes it; only an edit can remove one."""
+    url_description = (
+        "The page's data source: a URL returning JSON whose values fill "
+        "its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested "
+        "keys). Only domains the wiki allows work."
+    )
+    if editing:
+        url_description += ' `""` removes it.'
+    return {
+        "data_source_url": {
+            "type": "string",
+            "maxLength": 500,
+            "description": url_description,
+        },
+        "data_source_ttl": {
+            "type": "integer",
+            "minimum": 10,
+            "maximum": 86400,
+            "description": "Seconds to cache the data source's response, "
+            "from 10 to 86400 (a day); 300 by default.",
+        },
+    }
 
 
 def tidy_page(page: dict) -> dict:

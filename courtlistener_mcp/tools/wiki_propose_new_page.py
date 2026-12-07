@@ -1,25 +1,27 @@
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from courtlistener_mcp.exceptions import ToolArgumentValidationError
 from courtlistener_mcp.lib.views import WIKI_EDIT_VIEW
 from courtlistener_mcp.lib.wiki import (
     DATA_SOURCE_FIELDS,
-    DATA_SOURCE_PROPERTIES,
+    data_source_properties,
     page_path,
     wiki_oauth_token,
     wiki_page_url,
 )
 from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
+    checked_change,
+    invalid,
     render_preview,
     store_proposal,
     without_nulls,
 )
+from courtlistener_mcp.session import WIKI_EDIT_TTL_SECONDS
 from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
-class WikiCreatePageTool(WikiTool):
+class WikiProposeNewPageTool(WikiTool):
     """Propose a new Free Law Project wiki page in a directory you can
     edit. The user reviews it and creates it; nothing is saved by this
     tool.
@@ -38,9 +40,9 @@ class WikiCreatePageTool(WikiTool):
     before proposing it again.
     """
 
-    name: str = "wiki_create_page"
+    name: str = "wiki_propose_new_page"
     annotations: ToolAnnotations = ToolAnnotations(
-        title="Create Wiki Page",
+        title="Propose New Wiki Page",
         read_only_hint=True,
         destructive_hint=False,
         idempotent_hint=False,
@@ -65,7 +67,7 @@ class WikiCreatePageTool(WikiTool):
                     "type": "string",
                     "description": "A short description of the change.",
                 },
-                **DATA_SOURCE_PROPERTIES,
+                **data_source_properties(editing=False),
             },
             "required": ["directory", "title", "content", "change_message"],
             "additionalProperties": False,
@@ -75,25 +77,28 @@ class WikiCreatePageTool(WikiTool):
         wiki_oauth_token()
         arguments = without_nulls(arguments)
         if not arguments["directory"].strip().strip("/"):
-            raise ToolArgumentValidationError(
+            raise invalid(
                 "`directory` must name a directory: pages can't be created "
                 "at the top level.",
-                tool_name=self.name,
-                argument_names=["directory"],
+                self.name,
+                ["directory"],
+                "top_level",
             )
+        arguments = checked_change(arguments, self.name)
         # Taken as a path, a URL or a link, as the other wiki tools take
         # a page's.
         directory = page_path(
             arguments["directory"], self.name, "directory", "directory"
         )
+        # An empty URL means no data source, as on a new page it would.
         data_source = {
             field: arguments[field]
             for field in DATA_SOURCE_FIELDS
-            if field in arguments
+            if field in arguments and arguments[field] != ""
         }
         content, title = arguments["content"], arguments["title"]
         preview = await render_preview(
-            content, data_source.get("data_source_url")
+            content, data_source.get("data_source_url"), self.name
         )
 
         token, expires_at = await store_proposal(
@@ -125,6 +130,8 @@ class WikiCreatePageTool(WikiTool):
                     "action": "create",
                     "token": token,
                     "expires_at": expires_at,
+                    # Seconds left, for a view whose clock may be off.
+                    "expires_in": WIKI_EDIT_TTL_SECONDS,
                     "path": directory,
                     "url": url,
                     "title": title,

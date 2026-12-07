@@ -73,6 +73,8 @@
     margin: 12px 0 0; padding: 4px 16px; border: 1px solid var(--border);
     border-radius: 3px; max-height: 420px; overflow: auto;
     font-size: 15px; line-height: 1.6; word-wrap: break-word;
+    /* Keeps anything the browser positions on its own inside the box. */
+    contain: paint;
   }
 </style>
 </head>
@@ -171,10 +173,15 @@
     // Ends a failed save's error when another try may work; RETRY_HINT
     // and the store messages in lib/wiki_edits.py and wiki_confirm_edit.py.
     const RETRY_HINT = "you can try saving again.";
+    // Starts a save's error when the proposal is gone (expired, saved or
+    // discarded); GONE_MESSAGE in lib/wiki_edits.py.
+    const GONE_MESSAGE = "This change is no longer waiting to be saved";
     const $ = (id) => document.getElementById(id);
     const app = new globalThis.App({ name: "CourtListener wiki edit", version: "0.1.0" });
     let proposal = null;
     let finished = false;
+    // Whether a save's answer was lost, so it may have saved after all.
+    let answerLost = false;
 
     function line(text, cls) {
       const span = document.createElement("span");
@@ -246,16 +253,19 @@
       }));
       $("new-source").textContent = p.new_source;
       $("old-source").textContent = p.old_source ?? "";
-      const origin = new URL(p.url).origin;
-      renderPreview($("new-preview"), p.new_preview, origin);
-      renderPreview($("old-preview"), p.old_preview, origin);
-      // Once the proposal expires, Save can't work, as when the view is
-      // reopened later from the conversation.
-      if (p.expires_at) {
-        const left = p.expires_at * 1000 - Date.now();
-        if (left <= 0) expire();
-        else setTimeout(expire, left);
-      }
+      // Relative links resolve as on the page itself: a new page's URL
+      // isn't known yet, but it's in the directory.
+      const base = p.action === "create" ? `${p.url}/` : p.url;
+      renderPreview($("new-preview"), p.new_preview, base);
+      renderPreview($("old-preview"), p.old_preview, base);
+      // Once the proposal expires, Save can't work. Timed from when the
+      // result arrived, since this machine's clock may be off; a view
+      // reopened later from the conversation finds out from the server.
+      const left = p.expires_in != null
+        ? p.expires_in * 1000
+        : p.expires_at * 1000 - Date.now();
+      if (left <= 0) expire();
+      else setTimeout(expire, left);
     }
 
     function expire() {
@@ -289,15 +299,16 @@
       return node.getAttribute("href") ?? node.getAttributeNS("http://www.w3.org/1999/xlink", "href");
     }
 
-    // The wiki's rendered HTML, with its relative links pointed at the
-    // wiki. Images become labeled links: the view can't load them, since
+    // The wiki's rendered HTML, with its relative links resolved against
+    // the page's URL, *base*. Images become labeled links: the view can't load them, since
     // private uploads need a wiki sign-in. The wiki sanitizes the HTML;
     // as a second layer, it's parsed in an inert template, which runs and
     // loads nothing, and anything that could run is dropped before it's
     // shown: scripting elements, SVG animations (which can rewrite a
     // link), event handlers, styles, and every URL that isn't http(s) or
-    // mailto.
-    function renderPreview(host, html, origin) {
+    // mailto. So is anything that could load a file or sit over the view's
+    // buttons (media, dialogs, popovers).
+    function renderPreview(host, html, base) {
       const root = host.shadowRoot || host.attachShadow({ mode: "open" });
       const el = document.createElement("div");
       el.className = "content";
@@ -310,7 +321,8 @@
       template.innerHTML = html;
       const page = template.content;
       for (const node of page.querySelectorAll(
-        "script, iframe, object, embed, link, meta, base, style, form, use, animate, animateMotion, animateTransform, set"
+        "script, iframe, object, embed, link, meta, base, style, form, input, use, animate, animateMotion, animateTransform, set, " +
+        "dialog, video, audio, source, track, picture, image"
       )) node.remove();
       for (const node of page.querySelectorAll("*")) {
         for (const attr of [...node.attributes]) {
@@ -318,10 +330,10 @@
           // The wiki allows no styles, and one could lay preview content
           // over the view's buttons (a shadow root doesn't contain fixed
           // positioning).
-          if (name.startsWith("on") || name === "style") {
+          if (name.startsWith("on") || name === "style" || name.startsWith("popover")) {
             node.removeAttributeNode(attr);
           } else if (URL_ATTRIBUTES.includes(name)) {
-            const url = safeUrl(attr.value, origin);
+            const url = safeUrl(attr.value, base);
             if (url === null) node.removeAttributeNode(attr);
             else attr.value = url;
           }
@@ -393,9 +405,11 @@
       $("status").className = `status ${cls}`;
     }
 
+    // Once the proposal is finished with (saved, discarded, expired), the
+    // buttons stay off.
     function setButtons(enabled) {
-      $("save").disabled = !enabled;
-      $("discard").disabled = !enabled;
+      $("save").disabled = !enabled || finished;
+      $("discard").disabled = !enabled || finished;
     }
 
     function finish() {
@@ -431,12 +445,29 @@
         }
         if (!page || !(page.revision || page.path)) {
           const text = resultText(result);
-          setStatus(text || "The wiki refused the change.", "error");
           if (text.endsWith(RETRY_HINT)) {
-            setButtons(true);
+            if (!finished) {
+              setStatus(text, "error");
+              setButtons(true);
+              return;
+            }
+            // It expired while this try was out, so there's no second try.
+            setStatus("This proposal has expired. Ask for it to be proposed again.");
+            await tellModel(`The user tried to save ${what()}, but it couldn't be saved before the proposal expired.`);
             return;
           }
           finish();
+          if (text.startsWith(GONE_MESSAGE)) {
+            // Not a failure: after a lost answer, most likely the first
+            // try saved it.
+            const maybe = answerLost
+              ? "An earlier try's answer was lost, so it may well have been saved."
+              : "It expired, or was already saved or discarded.";
+            setStatus(`This change is no longer waiting to be saved. ${maybe} Check the page.`);
+            await tellModel(`The user tried to save ${what()}, but it was no longer waiting to be saved. ${maybe} Read the page to see whether it was saved before proposing it again.`);
+            return;
+          }
+          setStatus(text || "The wiki refused the change.", "error");
           await tellModel(`The user tried to save ${what()}, but it failed: ${text}`);
           return;
         }
@@ -446,8 +477,12 @@
           : `Saved as revision ${page.revision ?? "?"}.`, "ok");
         await tellModel(`The user saved ${what()}; it is now revision ${page.revision ?? "?"} at path ${page.path ?? proposal.path}.`);
       } catch (e) {
+        // The save may have gone through and only its answer been lost.
+        answerLost = true;
         setButtons(true);
-        setStatus(`Couldn't reach the server: ${e.message || e}`, "error");
+        if (!finished) {
+          setStatus(`Couldn't hear back from the server (${e.message || e}). It may have saved; you can try again, and you'll be told if it already has.`, "error");
+        }
       }
     });
 
@@ -455,6 +490,12 @@
       if (!proposal || finished) return;
       finish();
       setStatus("Discarded. Nothing was saved.");
+      // Drop it on the server too, so the view can't save it if it's shown
+      // again; if that fails, it still expires on its own.
+      app.callServerTool({
+        name: "wiki_discard_edit",
+        arguments: { token: proposal.token },
+      }).catch(() => {});
       await tellModel(`The user discarded ${what()}; nothing was saved.`);
     });
 

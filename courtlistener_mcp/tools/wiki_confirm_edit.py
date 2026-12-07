@@ -5,9 +5,11 @@ from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.exceptions import SessionUnavailableError, WikiAPIError
 from courtlistener_mcp.lib.views import WIKI_EDIT_VIEW
-from courtlistener_mcp.lib.wiki import wiki_page_url, wiki_write
+from courtlistener_mcp.lib.wiki import wiki_get, wiki_page_url, wiki_write
 from courtlistener_mcp.lib.wiki_edits import (
+    GONE_MESSAGE,
     RETRY_HINT,
+    lf,
     save_may_succeed_later,
 )
 from courtlistener_mcp.session import get_session
@@ -29,7 +31,7 @@ class WikiConfirmEditTool(WikiTool):
         idempotent_hint=False,
         open_world_hint=False,
     )
-    meta: dict | None = WIKI_EDIT_VIEW.tool_meta(visibility=["app"])
+    meta: dict | None = WIKI_EDIT_VIEW.app_tool_meta()
 
     def get_input_schema(self) -> dict:
         return {
@@ -53,13 +55,16 @@ class WikiConfirmEditTool(WikiTool):
             ) from exc
         if proposal is None:
             raise WikiAPIError(
-                "This change has expired or was already saved. Ask for it "
-                "to be proposed again.",
+                f"{GONE_MESSAGE}: it expired, or was already saved or "
+                "discarded. Check the page before asking for it to be "
+                "proposed again.",
                 "410",
             )
         body = dict(proposal)
         action = body.pop("action", "edit")
         expires_at = body.pop("expires_at", 0)
+        # Set when an earlier try failed in a way that may have saved it.
+        uncertain = body.pop("uncertain", False)
         try:
             if action == "create":
                 page = await wiki_write("POST", "pages/", body)
@@ -69,15 +74,25 @@ class WikiConfirmEditTool(WikiTool):
                     "PATCH", f"pages/{quote(path, safe='/')}", body
                 )
         except WikiAPIError as exc:
+            if uncertain and exc.code == "conflict":
+                # The page moved on since the proposal: perhaps to the
+                # proposal itself, saved by the try that seemed to fail.
+                page = await self.page_if_saved(proposal)
+                if page is not None:
+                    return self.saved(page)
             # Put it back if the wiki may take it on a second try, for the
             # time it had left.
             left = int(expires_at - time.time())
             if not save_may_succeed_later(exc, action) or left < 1:
                 raise
+            # A lock or rate limit refuses before saving; an outage or a
+            # timeout may come after.
+            maybe_saved = exc.status == "connection" or exc.status.startswith(
+                "5"
+            )
+            kept = {**proposal, "uncertain": uncertain or maybe_saved}
             try:
-                await session.store_wiki_edit(
-                    arguments["token"], proposal, left
-                )
+                await session.store_wiki_edit(arguments["token"], kept, left)
             except SessionUnavailableError:
                 raise WikiAPIError(
                     f"{exc} The change couldn't be kept, so ask for it to "
@@ -88,9 +103,30 @@ class WikiConfirmEditTool(WikiTool):
             raise WikiAPIError(
                 f"{exc} {RETRY_HINT}", exc.status, code=exc.code
             ) from exc
+        return self.saved(page)
+
+    @staticmethod
+    def saved(page: dict) -> dict:
         return {
             "path": page.get("path"),
             "title": page.get("title"),
             "revision": page.get("revision"),
             "url": wiki_page_url(page["path"]) if page.get("path") else None,
         }
+
+    @staticmethod
+    async def page_if_saved(proposal: dict) -> dict | None:
+        """The page *proposal* edits, if it now has the proposal's title,
+        content and data source; None if not, or if it can't be read."""
+        path = proposal.get("path", "")
+        try:
+            page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
+        except WikiAPIError:
+            return None
+        settings = ("title", "data_source_url", "data_source_ttl")
+        if lf(page.get("content") or "") != lf(proposal["content"]) or any(
+            field in proposal and page.get(field) != proposal[field]
+            for field in settings
+        ):
+            return None
+        return page

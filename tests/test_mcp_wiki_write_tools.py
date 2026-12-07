@@ -16,18 +16,24 @@ from courtlistener_mcp.exceptions import (
 from courtlistener_mcp.lib import wiki as wiki_module
 from courtlistener_mcp.lib import wiki_edits
 from courtlistener_mcp.lib.web import asset_path
+from courtlistener_mcp.lib.wiki import page_path, with_refusal_facts
 from courtlistener_mcp.lib.wiki_edits import (
+    GONE_MESSAGE,
     PROPOSAL_META_KEY,
     RETRY_HINT,
     apply_edits,
+    with_final_newline_of,
 )
 from courtlistener_mcp.session import InMemorySession, set_session
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
-from courtlistener_mcp.tools import wiki_confirm_edit, wiki_edit_page
+from courtlistener_mcp.tools import wiki_confirm_edit, wiki_propose_edit
 from courtlistener_mcp.tools.wiki_confirm_edit import WikiConfirmEditTool
-from courtlistener_mcp.tools.wiki_create_page import WikiCreatePageTool
-from courtlistener_mcp.tools.wiki_edit_page import WikiEditPageTool
+from courtlistener_mcp.tools.wiki_discard_edit import WikiDiscardEditTool
+from courtlistener_mcp.tools.wiki_propose_edit import WikiProposeEditTool
+from courtlistener_mcp.tools.wiki_propose_new_page import (
+    WikiProposeNewPageTool,
+)
 
 PAGE = {
     "path": "eng/deploys",
@@ -92,7 +98,7 @@ def wiki(monkeypatch):
             return {**self.page, **body, "revision": self.page["revision"] + 1}
 
     fake = Wiki()
-    monkeypatch.setattr(wiki_edit_page, "wiki_get", fake.get)
+    monkeypatch.setattr(wiki_propose_edit, "wiki_get", fake.get)
     set_wiki_write(monkeypatch, fake.write)
     return fake
 
@@ -102,7 +108,7 @@ def saves(wiki):
 
 
 async def propose(arguments):
-    result = await WikiEditPageTool().call(
+    result = await WikiProposeEditTool().call(
         {"path": "eng/deploys", "base_revision": 3, "change_message": "x"}
         | arguments
     )
@@ -118,11 +124,77 @@ class TestApplyEdits:
 
     @pytest.mark.parametrize(
         "old, problem",
-        [("missing", "isn't in the page source"), ("o", "occurs 2 times")],
+        [
+            ("missing", "isn't in the page source"),
+            ("o", "occurs more than once"),
+        ],
     )
     def test_refuses_an_old_that_is_not_there_exactly_once(self, old, problem):
         with pytest.raises(ToolArgumentValidationError, match=problem):
             apply_edits("foo", [{"old": old, "new": "x"}])
+
+    @pytest.mark.parametrize(
+        "content, old", [("|---|", "--"), ("x\n\n\ny", "\n\n")]
+    )
+    def test_overlapping_matches_are_ambiguous(self, content, old):
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            apply_edits(content, [{"old": old, "new": "="}])
+        assert exc.value.error_kind == "edit_ambiguous"
+
+    def test_errors_number_edits_from_one_and_say_what_went_wrong(self):
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            apply_edits(
+                "foo", [{"old": "f", "new": "g"}, {"old": "z", "new": ""}]
+            )
+        assert "Edit 2:" in str(exc.value)
+        assert str(exc.value).startswith("Invalid arguments for tool")
+        assert exc.value.error_kind == "edit_not_found"
+
+
+class TestWithFinalNewlineOf:
+    @pytest.mark.parametrize(
+        "old, new",
+        [("text\n", "text"), ("text", "text\n"), ("a", "a\n\n")],
+    )
+    def test_a_change_the_diff_cant_show_is_no_change(self, old, new):
+        assert with_final_newline_of(old, new) == old
+
+    def test_trailing_blank_lines_are_a_change(self):
+        assert with_final_newline_of("a\n", "a\n\n") == "a\n\n"
+
+
+class TestPagePath:
+    @pytest.mark.parametrize(
+        "value",
+        ["eng/../../admin", "./eng", "https://wiki.free.law/c/eng/../x"],
+    )
+    def test_refuses_dot_segments(self, value):
+        with pytest.raises(ToolArgumentValidationError, match="segments"):
+            page_path(value, "wiki_propose_edit")
+
+
+class TestRefusalFacts:
+    def test_a_lock_names_its_holder_and_when_it_lapses(self):
+        detail = with_refusal_facts(
+            "Someone is editing this page in the wiki; try again after they "
+            "save or after locked_until.",
+            {
+                "error": "locked",
+                "locked_by": "Alice",
+                "locked_until": "2026-12-07T17:30:00Z",
+            },
+        )
+        assert detail == (
+            "Alice is editing this page in the wiki; try again after they "
+            "save or after 17:30 UTC on 2026-12-07."
+        )
+
+    def test_a_conflict_gives_the_current_revision(self):
+        detail = with_refusal_facts(
+            "The page has changed since that revision; read it again.",
+            {"error": "conflict", "revision": 7},
+        )
+        assert detail.endswith("It is now at revision 7.")
 
 
 def message(result) -> str:
@@ -228,11 +300,15 @@ class TestConfirm:
             )
         ]
         assert page["revision"] == 4
-        with pytest.raises(WikiAPIError, match="expired or was already"):
+        with pytest.raises(
+            WikiAPIError, match="no longer waiting to be saved"
+        ):
             await WikiConfirmEditTool().call({"token": proposal["token"]})
 
     async def test_refuses_an_unknown_token(self, sign_in, wiki):
-        with pytest.raises(WikiAPIError, match="expired or was already"):
+        with pytest.raises(
+            WikiAPIError, match="no longer waiting to be saved"
+        ):
             await WikiConfirmEditTool().call({"token": "guess"})
         assert saves(wiki) == []
 
@@ -253,7 +329,7 @@ CREATE = {
 @pytest.mark.asyncio
 class TestCreate:
     async def test_proposes_without_saving(self, sign_in, wiki):
-        result = await WikiCreatePageTool().call(
+        result = await WikiProposeNewPageTool().call(
             CREATE | {"data_source_url": "https://x.test/d.json"}
         )
         proposal = result.meta[PROPOSAL_META_KEY]
@@ -277,18 +353,20 @@ class TestCreate:
         ]
 
     async def test_the_review_view_creates_it_once(self, sign_in, wiki):
-        result = await WikiCreatePageTool().call(CREATE)
+        result = await WikiProposeNewPageTool().call(CREATE)
         token = result.meta[PROPOSAL_META_KEY]["token"]
         await WikiConfirmEditTool().call({"token": token})
         assert saves(wiki) == [
             ("POST", "pages/", CREATE | {"directory": "eng"})
         ]
-        with pytest.raises(WikiAPIError, match="expired or was already"):
+        with pytest.raises(
+            WikiAPIError, match="no longer waiting to be saved"
+        ):
             await WikiConfirmEditTool().call({"token": token})
 
     async def test_refuses_the_top_level(self, sign_in, wiki):
         with pytest.raises(ToolArgumentValidationError, match="top level"):
-            await WikiCreatePageTool().call(CREATE | {"directory": "/"})
+            await WikiProposeNewPageTool().call(CREATE | {"directory": "/"})
         assert wiki.writes == []
 
     @pytest.mark.parametrize(
@@ -299,7 +377,7 @@ class TestCreate:
         self, sign_in, wiki, monkeypatch, directory
     ):
         monkeypatch.setattr(settings, "wiki_base_url", "https://wiki.free.law")
-        result = await WikiCreatePageTool().call(
+        result = await WikiProposeNewPageTool().call(
             CREATE | {"directory": directory}
         )
         assert result.meta[PROPOSAL_META_KEY]["path"] == "eng"
@@ -308,7 +386,7 @@ class TestCreate:
         with pytest.raises(
             ToolArgumentValidationError, match="not a wiki directory URL"
         ):
-            await WikiCreatePageTool().call(
+            await WikiProposeNewPageTool().call(
                 CREATE | {"directory": "https://example.com/c/eng"}
             )
 
@@ -352,7 +430,7 @@ class TestNulls:
     every optional argument. Calls go through ``_handle``, as real ones do."""
 
     async def test_null_content_beside_edits_is_ignored(self, sign_in, wiki):
-        result = await WikiEditPageTool()._handle(
+        result = await WikiProposeEditTool()._handle(
             {
                 "path": "eng/deploys",
                 "base_revision": 3,
@@ -371,7 +449,7 @@ class TestNulls:
 
     async def test_nulls_leave_the_data_source_alone(self, sign_in, wiki):
         wiki.page = PAGE | {"data_source_url": "https://x.test/d.json"}
-        result = await WikiEditPageTool()._handle(
+        result = await WikiProposeEditTool()._handle(
             {
                 "path": "eng/deploys",
                 "base_revision": 3,
@@ -385,7 +463,7 @@ class TestNulls:
         assert "data_source_url" not in saves(wiki)[0][2]
 
     async def test_null_optionals_on_create_are_ignored(self, sign_in, wiki):
-        result = await WikiCreatePageTool()._handle(
+        result = await WikiProposeNewPageTool()._handle(
             CREATE | {"data_source_url": None, "data_source_ttl": None}
         )
         assert result.meta[PROPOSAL_META_KEY]["data_source"] == {}
@@ -397,7 +475,7 @@ class TestSignIn:
         "tool, arguments",
         [
             (
-                WikiEditPageTool(),
+                WikiProposeEditTool(),
                 {
                     "path": "eng/deploys",
                     "base_revision": 3,
@@ -405,7 +483,7 @@ class TestSignIn:
                     "content": "new",
                 },
             ),
-            (WikiCreatePageTool(), CREATE),
+            (WikiProposeNewPageTool(), CREATE),
         ],
         ids=["edit", "create"],
     )
@@ -422,7 +500,7 @@ class TestSignIn:
     ):
         sign_in(access_token(kind=TokenKind.API))
         with pytest.raises(WikiToolError) as exc:
-            await WikiEditPageTool().run(
+            await WikiProposeEditTool().run(
                 {
                     "path": "eng/deploys",
                     "base_revision": 3,
@@ -435,7 +513,9 @@ class TestSignIn:
     async def test_another_user_cannot_save_the_proposal(self, sign_in, wiki):
         _, proposal = await propose({"content": "new"})
         sign_in(access_token("mallory"))
-        with pytest.raises(WikiAPIError, match="expired or was already"):
+        with pytest.raises(
+            WikiAPIError, match="no longer waiting to be saved"
+        ):
             await WikiConfirmEditTool().call({"token": proposal["token"]})
         assert saves(wiki) == []
         # It's still alice's to save.
@@ -495,13 +575,15 @@ class TestFailedSave:
         with pytest.raises(WikiAPIError) as exc:
             await WikiConfirmEditTool().call({"token": proposal["token"]})
         assert RETRY_HINT not in str(exc.value)
-        with pytest.raises(WikiAPIError, match="expired or was already"):
+        with pytest.raises(
+            WikiAPIError, match="no longer waiting to be saved"
+        ):
             await WikiConfirmEditTool().call({"token": proposal["token"]})
 
 
 @pytest.mark.asyncio
 async def test_the_proposal_reaches_the_view_through_handle(sign_in, wiki):
-    result = await WikiEditPageTool()._handle(
+    result = await WikiProposeEditTool()._handle(
         {
             "path": "eng/deploys",
             "base_revision": 3,
@@ -555,7 +637,7 @@ async def test_a_removed_rule_counts_as_a_removed_line(sign_in, wiki):
     [("409", logging.WARNING), ("401", logging.ERROR), ("503", logging.ERROR)],
 )
 def test_wiki_refusals_are_warnings_and_outages_errors(status, level):
-    assert WikiToolError("x", "wiki_edit_page", status).log_level == level
+    assert WikiToolError("x", "wiki_propose_edit", status).log_level == level
 
 
 def view_retry_hint():
@@ -583,7 +665,7 @@ async def test_a_create_is_retried_only_after_a_rate_limit(
 ):
     """A 5xx or a timeout can come after the wiki made the page, and a
     second create would make a duplicate."""
-    result = await WikiCreatePageTool().call(CREATE)
+    result = await WikiProposeNewPageTool().call(CREATE)
     token = result.meta[PROPOSAL_META_KEY]["token"]
 
     async def failing(method, path, body):
@@ -659,3 +741,158 @@ class TestStoreOutage:
             "couldn't be kept, so ask for it to be proposed again."
         )
         assert exc.value.code == "locked"
+
+
+@pytest.mark.asyncio
+class TestRefusedBeforeReview:
+    """What the wiki is sure to refuse is refused when it's proposed, not
+    after the user has reviewed it and clicked Save."""
+
+    @pytest.mark.parametrize(
+        "arguments, field",
+        [
+            ({"title": "   "}, "title"),
+            ({"change_message": ""}, "change_message"),
+            ({"title": "x" * 256}, "title"),
+            ({"change_message": "x" * 501}, "change_message"),
+            ({"content": "a\x00b"}, "content"),
+        ],
+    )
+    async def test_a_create_with_text_the_wiki_refuses(
+        self, sign_in, wiki, arguments, field
+    ):
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            await WikiProposeNewPageTool().call(CREATE | arguments)
+        assert exc.value.argument_names == [field]
+        assert wiki.writes == []
+
+    async def test_an_edit_with_a_blank_title(self, sign_in, wiki):
+        with pytest.raises(ToolArgumentValidationError, match="title"):
+            await propose({"title": " "})
+
+    async def test_titles_are_compared_as_the_wiki_stores_them(
+        self, sign_in, wiki
+    ):
+        with pytest.raises(ToolArgumentValidationError, match="Nothing"):
+            await propose({"title": f" {PAGE['title']} "})
+
+    async def test_a_data_source_the_wiki_wont_fetch(
+        self, sign_in, wiki, monkeypatch
+    ):
+        async def refusing(method, path, body):
+            raise WikiAPIError(
+                "The wiki refused the change (HTTP 400): `data_source_url`: "
+                "That domain isn't allowed.",
+                "400",
+                code="invalid_request",
+            )
+
+        set_wiki_write(monkeypatch, refusing)
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            await WikiProposeNewPageTool().call(
+                CREATE | {"data_source_url": "https://evil.test/x.json"}
+            )
+        assert str(exc.value).endswith(
+            "`data_source_url`: That domain isn't allowed."
+        )
+
+    async def test_a_rate_limited_preview(self, sign_in, wiki, monkeypatch):
+        async def limited(method, path, body):
+            raise WikiAPIError("slow down", "429")
+
+        set_wiki_write(monkeypatch, limited)
+        with pytest.raises(WikiAPIError, match="wait a minute") as exc:
+            await propose({"content": "new"})
+        assert exc.value.status == "429"
+
+    async def test_other_preview_failures_still_propose(
+        self, sign_in, wiki, monkeypatch
+    ):
+        async def down(method, path, body):
+            raise WikiAPIError("down", "503")
+
+        set_wiki_write(monkeypatch, down)
+        _, proposal = await propose({"content": "new"})
+        assert proposal["new_preview"] is None
+
+
+@pytest.mark.asyncio
+class TestSaveAfterLostAnswer:
+    async def test_a_conflict_with_its_own_saved_edit_is_a_save(
+        self, sign_in, wiki, monkeypatch
+    ):
+        """A 5xx can come after the wiki saved the edit; the retry then
+        loses to that very save, which is success, not a conflict."""
+        _, proposal = await propose({"content": "new"})
+        write = wiki.write
+
+        async def down(method, path, body):
+            raise WikiAPIError("down", "503")
+
+        set_wiki_write(monkeypatch, down)
+        with pytest.raises(WikiAPIError, match="try saving again"):
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+
+        # It had saved after all: the page now has the proposal.
+        wiki.page = PAGE | {"content": "new\n", "revision": 4}
+        monkeypatch.setattr(wiki_confirm_edit, "wiki_get", wiki.get)
+
+        async def conflict(method, path, body):
+            raise WikiAPIError("changed", "409", code="conflict")
+
+        set_wiki_write(monkeypatch, conflict)
+        saved = await WikiConfirmEditTool().call({"token": proposal["token"]})
+        assert saved["revision"] == 4
+        set_wiki_write(monkeypatch, write)
+
+    async def test_a_real_conflict_after_a_lost_answer_still_fails(
+        self, sign_in, wiki, monkeypatch
+    ):
+        _, proposal = await propose({"content": "new"})
+
+        async def down(method, path, body):
+            raise WikiAPIError("down", "503")
+
+        set_wiki_write(monkeypatch, down)
+        with pytest.raises(WikiAPIError):
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+        wiki.page = PAGE | {"content": "someone else's\n", "revision": 4}
+        monkeypatch.setattr(wiki_confirm_edit, "wiki_get", wiki.get)
+
+        async def conflict(method, path, body):
+            raise WikiAPIError("changed", "409", code="conflict")
+
+        set_wiki_write(monkeypatch, conflict)
+        with pytest.raises(WikiAPIError, match="changed"):
+            await WikiConfirmEditTool().call({"token": proposal["token"]})
+
+
+@pytest.mark.asyncio
+async def test_discarding_drops_the_proposal(sign_in, wiki):
+    _, proposal = await propose({"content": "new"})
+    result = await WikiDiscardEditTool().call({"token": proposal["token"]})
+    assert "Discarded" in result["message"]
+    with pytest.raises(WikiAPIError, match="no longer waiting"):
+        await WikiConfirmEditTool().call({"token": proposal["token"]})
+    assert saves(wiki) == []
+
+
+def test_the_view_looks_for_the_gone_message():
+    html = asset_path("html/wiki-edit.html").read_text()
+    view = html.split('const GONE_MESSAGE = "', 1)[1].split('"', 1)[0]
+    assert view == GONE_MESSAGE
+
+
+def test_only_an_edit_can_remove_a_data_source():
+    edit = WikiProposeEditTool().parameters["properties"]["data_source_url"]
+    create = WikiProposeNewPageTool().parameters["properties"][
+        "data_source_url"
+    ]
+    assert "removes it" in edit["description"]
+    assert "removes it" not in create["description"]
+
+
+def test_the_views_tools_are_callable_from_chatgpts_widgets():
+    for tool in (WikiConfirmEditTool(), WikiDiscardEditTool()):
+        assert tool.meta["openai/widgetAccessible"] is True
+        assert tool.meta["ui"]["visibility"] == ["app"]

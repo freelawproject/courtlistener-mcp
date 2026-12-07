@@ -45,6 +45,7 @@
     },
     "data_source_url": {
       "type": "string",
+      "maxLength": 500,
       "description": "The page's data source: a URL returning JSON whose values fill its `[[ key ]]` placeholders (`[[ stats.open ]]` for nested keys). Only domains the wiki allows work. `\"\"` removes it."
     },
     "data_source_ttl": {

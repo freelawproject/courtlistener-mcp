@@ -5,14 +5,11 @@ from urllib.parse import quote
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent, ToolAnnotations
 
-from courtlistener_mcp.exceptions import (
-    ToolArgumentValidationError,
-    WikiAPIError,
-)
+from courtlistener_mcp.exceptions import WikiAPIError
 from courtlistener_mcp.lib.views import WIKI_EDIT_VIEW
 from courtlistener_mcp.lib.wiki import (
     DATA_SOURCE_FIELDS,
-    DATA_SOURCE_PROPERTIES,
+    data_source_properties,
     page_path,
     wiki_get,
     wiki_oauth_token,
@@ -21,16 +18,20 @@ from courtlistener_mcp.lib.wiki import (
 from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     apply_edits,
+    checked_change,
+    checked_text,
+    invalid,
     lf,
     render_preview,
     store_proposal,
     with_final_newline_of,
     without_nulls,
 )
+from courtlistener_mcp.session import WIKI_EDIT_TTL_SECONDS
 from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
-class WikiEditPageTool(WikiTool):
+class WikiProposeEditTool(WikiTool):
     """Propose an edit to a Free Law Project wiki page you're allowed to
     edit. The user reviews it and saves it; nothing is saved by this tool.
 
@@ -52,9 +53,9 @@ class WikiEditPageTool(WikiTool):
     can only be read.
     """
 
-    name: str = "wiki_edit_page"
+    name: str = "wiki_propose_edit"
     annotations: ToolAnnotations = ToolAnnotations(
-        title="Edit Wiki Page",
+        title="Propose Wiki Edit",
         read_only_hint=True,
         destructive_hint=False,
         idempotent_hint=False,
@@ -103,7 +104,7 @@ class WikiEditPageTool(WikiTool):
                     "type": "string",
                     "description": "A new title. This changes the page's path.",
                 },
-                **DATA_SOURCE_PROPERTIES,
+                **data_source_properties(editing=True),
             },
             "required": ["path", "base_revision", "change_message"],
             "additionalProperties": False,
@@ -114,15 +115,21 @@ class WikiEditPageTool(WikiTool):
         arguments = without_nulls(arguments)
         changeable = ("edits", "content", "title", *DATA_SOURCE_FIELDS)
         if not any(key in arguments for key in changeable):
-            raise self.invalid(
+            raise invalid(
                 "Nothing to change: send `edits`, `content`, `title`, "
                 "`data_source_url` or `data_source_ttl`.",
+                self.name,
                 list(changeable),
+                "nothing_to_change",
             )
         if "edits" in arguments and "content" in arguments:
-            raise self.invalid(
-                "Send `content` or `edits`, not both.", ["content", "edits"]
+            raise invalid(
+                "Send `content` or `edits`, not both.",
+                self.name,
+                ["content", "edits"],
+                "content_and_edits",
             )
+        arguments = checked_change(arguments, self.name)
 
         path = page_path(arguments["path"], self.name)
         page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
@@ -147,6 +154,8 @@ class WikiEditPageTool(WikiTool):
         else:
             new_source = lf(arguments.get("content", old_source))
         new_source = with_final_newline_of(old_source, new_source)
+        # Edits' `new` text ends up in the content, so check it as content.
+        checked_text(new_source, "edits", self.name, strip=False)
         new_title = arguments.get("title", page["title"])
         # Only the data source settings sent that differ from the page's.
         data_source = {
@@ -159,10 +168,12 @@ class WikiEditPageTool(WikiTool):
             and new_title == page["title"]
             and not data_source
         ):
-            raise self.invalid(
+            raise invalid(
                 "Nothing to change: the page already has that title, "
                 "content and data source.",
+                self.name,
                 list(changeable),
+                "nothing_to_change",
             )
 
         # How the page looks now and how it would look, each filled from
@@ -171,12 +182,12 @@ class WikiEditPageTool(WikiTool):
         new_url = data_source.get("data_source_url", old_url)
         if new_source == old_source and new_url == old_url:
             old_preview = new_preview = await render_preview(
-                old_source, old_url
+                old_source, old_url, self.name
             )
         else:
             old_preview, new_preview = await asyncio.gather(
-                render_preview(old_source, old_url),
-                render_preview(new_source, new_url),
+                render_preview(old_source, old_url, self.name),
+                render_preview(new_source, new_url, self.name),
             )
 
         token, expires_at = await store_proposal(
@@ -230,6 +241,8 @@ class WikiEditPageTool(WikiTool):
                     "action": "edit",
                     "token": token,
                     "expires_at": expires_at,
+                    # Seconds left, for a view whose clock may be off.
+                    "expires_in": WIKI_EDIT_TTL_SECONDS,
                     "path": path,
                     "url": url,
                     "title": page["title"],
@@ -249,11 +262,4 @@ class WikiEditPageTool(WikiTool):
                     },
                 }
             },
-        )
-
-    def invalid(
-        self, message: str, argument_names: list[str]
-    ) -> ToolArgumentValidationError:
-        return ToolArgumentValidationError(
-            message, tool_name=self.name, argument_names=argument_names
         )

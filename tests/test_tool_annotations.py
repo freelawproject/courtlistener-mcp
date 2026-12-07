@@ -22,8 +22,8 @@ READ_ONLY_TOOLS = {
     "wiki_search",
     "wiki_read_page",
     # Propose a change for the user to review; they save nothing.
-    "wiki_edit_page",
-    "wiki_create_page",
+    "wiki_propose_edit",
+    "wiki_propose_new_page",
 }
 
 WRITE_TOOLS = {
@@ -39,6 +39,7 @@ WRITE_TOOLS = {
     "add_docket_to_tag",
     "remove_docket_from_tag",
     "wiki_confirm_edit",
+    "wiki_discard_edit",
 }
 
 DESTRUCTIVE_TOOLS = {
@@ -76,8 +77,8 @@ NON_IDEMPOTENT_TOOLS = {
     "get_more_results",
     "create_tag",
     "resume_citation_analysis",
-    "wiki_create_page",
-    "wiki_edit_page",
+    "wiki_propose_new_page",
+    "wiki_propose_edit",
     "wiki_confirm_edit",
 }
 
@@ -109,9 +110,10 @@ EXPECTED_TITLES = {
     "wiki_list_pages": "List Wiki Pages",
     "wiki_search": "Search Wiki",
     "wiki_read_page": "Read Wiki Page",
-    "wiki_create_page": "Create Wiki Page",
-    "wiki_edit_page": "Edit Wiki Page",
+    "wiki_propose_new_page": "Propose New Wiki Page",
+    "wiki_propose_edit": "Propose Wiki Edit",
     "wiki_confirm_edit": "Save Reviewed Wiki Change",
+    "wiki_discard_edit": "Discard Reviewed Wiki Change",
 }
 
 

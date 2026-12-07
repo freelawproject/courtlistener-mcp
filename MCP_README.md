@@ -182,8 +182,8 @@ For endpoints that don't have a dedicated tool — financial disclosures, opinio
 | `wiki_list_pages` | List the pages of the [Free Law Project wiki](https://wiki.free.law) you can read, with their paths, descriptions and links, 50 to a page. |
 | `wiki_search` | Full-text search of those pages, 20 results to a page, each with a snippet and a link. Supports quoted phrases, `-word`, `title:word`, and `in:<directory>`. |
 | `wiki_read_page` | Read one page as Markdown, by its path or its link, with data placeholders filled in and wiki links resolved. `raw` returns the page's source instead. |
-| `wiki_edit_page` | Propose an edit to a page you can edit: replacements in its source, or the whole new source, plus an optional new title or data source. Saves nothing: the change is shown to you for review. |
-| `wiki_create_page` | Propose a new page in a directory you can edit. Saves nothing: the page is shown to you for review. |
+| `wiki_propose_edit` | Propose an edit to a page you can edit: replacements in its source, or the whole new source, plus an optional new title or data source. Saves nothing: the change is shown to you for review. |
+| `wiki_propose_new_page` | Propose a new page in a directory you can edit. Saves nothing: the page is shown to you for review. |
 
 The two listing tools take a `page` argument and report the `total` and the `next_page`.
 

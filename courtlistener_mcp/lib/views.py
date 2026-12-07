@@ -35,6 +35,15 @@ class View:
         )
         return {"ui": ui, "ui/resourceUri": self.uri}
 
+    def app_tool_meta(self) -> dict:
+        """The ``_meta`` of a tool only this view calls: hidden from the
+        model, and marked callable from a widget for ChatGPT, whose Apps
+        SDK looks for ``openai/widgetAccessible`` rather than visibility."""
+        return {
+            **self.tool_meta(visibility=["app"]),
+            "openai/widgetAccessible": True,
+        }
+
 
 WIKI_EDIT_VIEW = View(
     name="wiki_edit_review",
