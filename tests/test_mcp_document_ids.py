@@ -11,9 +11,11 @@ arguments on the tools that take a document id.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from courtlistener.exceptions import CourtListenerAPIError
 from fastmcp.exceptions import ToolError
 
 from courtlistener_mcp.exceptions import (
+    MissingDataError,
     SentryExemptToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
@@ -34,7 +36,7 @@ from courtlistener_mcp.tools.get_more_results import GetMoreResultsTool
 from courtlistener_mcp.tools.read_document import ReadDocumentTool
 from courtlistener_mcp.tools.search import SearchTool
 from courtlistener_mcp.tools.search_document import SearchDocumentTool
-from tests.helpers import FakeIterator, api_error
+from tests.helpers import FakeIterator, api_error, tool_result
 
 pytestmark = pytest.mark.usefixtures("memory_session", "stdio_credential")
 
@@ -238,10 +240,25 @@ class TestResolveClusterOpinionIds:
             8678998,
         ]
 
-    async def test_empty_cluster_raises(self, cl_client):
+    async def test_empty_cluster_raises_missing_data(self, cl_client):
         serve(cl_client, cluster_opinions={})
-        with pytest.raises(ValueError, match="no opinions"):
+        with pytest.raises(MissingDataError, match="no opinions") as exc:
             await resolve_cluster_opinions(123, cl_client)
+        assert exc.value.ids == {"cluster_id": 123}
+
+    async def test_unknown_cluster_raises_missing_data(self, cl_client):
+        error = api_error(400, {"cluster": ["Select a valid choice."]})
+        cl_client.opinions.list = MagicMock(side_effect=error)
+        with pytest.raises(MissingDataError, match="No cluster found") as exc:
+            await resolve_cluster_opinions(999, cl_client)
+        assert exc.value.ids == {"cluster_id": 999}
+
+    async def test_other_400s_still_raise(self, cl_client):
+        cl_client.opinions.list = MagicMock(
+            side_effect=api_error(400, {"fields": ["Bad field."]})
+        )
+        with pytest.raises(CourtListenerAPIError):
+            await resolve_cluster_opinions(999, cl_client)
 
     async def test_ordering_key_decides(self, cl_client):
         """Citizens United (cluster 1741) as the API really returns it:
@@ -430,6 +447,22 @@ class TestReadDocumentClusterId:
         assert result["error"] == "No opinion found with id 10."
         assert ids(result["cluster_opinions"]) == [10, 11]
 
+    async def test_missing_opinion_returns_an_error(self, cl_client):
+        cl_client.opinions.get.side_effect = api_error(404)
+        result = await ReadDocumentTool().call({"opinion_id": 10})
+        assert result == {
+            "opinion_id": 10,
+            "error": "No opinion found with id 10.",
+        }
+
+    async def test_empty_cluster_returns_an_error(self, cl_client):
+        serve(cl_client, cluster_opinions={})
+        result = await tool_result(ReadDocumentTool(), {"cluster_id": 5})
+        assert result == {
+            "cluster_id": 5,
+            "error": "Cluster 5 has no opinions.",
+        }
+
     @pytest.mark.parametrize(
         "status, error",
         [
@@ -520,10 +553,15 @@ class TestSearchDocumentClusterId:
         assert result["opinion_id"] == 10
         assert result["cluster_opinions"] == [{"id": 10}]
 
-    async def test_empty_cluster_raises(self, cl_client):
+    async def test_empty_cluster_returns_an_error(self, cl_client):
         serve(cl_client, cluster_opinions={})
-        with pytest.raises(ValueError, match="no opinions"):
-            await SearchDocumentTool().call({"cluster_id": 7, "query": "x"})
+        result = await tool_result(
+            SearchDocumentTool(), {"cluster_id": 7, "query": "x"}
+        )
+        assert result == {
+            "cluster_id": 7,
+            "error": "Cluster 7 has no opinions.",
+        }
 
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["search_document"].validate_arguments(
@@ -649,18 +687,25 @@ class TestDocumentToolOutputKeys:
 class TestAnalyzeCitationsClusterId:
     async def test_no_text_error_mentions_cluster_id(self, cl_client):
         serve(cl_client)  # no opinion_texts: html_with_citations empty
-        with pytest.raises(ValueError, match="cluster_id"):
-            await AnalyzeCitationsTool().call({"opinion_id": 1})
+        result = await tool_result(AnalyzeCitationsTool(), {"opinion_id": 1})
+        assert result == {
+            "opinion_id": 1,
+            "error": "Text not available for opinion 1. If this id came "
+            "from a search result it may be a cluster_id, which is a "
+            "separate id-space; pass it as cluster_id instead.",
+        }
 
     async def test_no_text_error_for_a_cluster_names_its_other_opinions(
         self, cl_client
     ):
         serve(cl_client, cluster_opinions={5: [10, 11]})
-        with pytest.raises(
-            ValueError,
-            match=r"opinion 10 of cluster 5\. Its other opinions: 11",
-        ):
-            await AnalyzeCitationsTool().call({"cluster_id": 5})
+        result = await tool_result(AnalyzeCitationsTool(), {"cluster_id": 5})
+        assert result == {
+            "cluster_id": 5,
+            "opinion_id": 10,
+            "error": "Text not available for opinion 10 of cluster 5. "
+            "Its other opinions: 11.",
+        }
 
     def test_schema_accepts_cluster_id(self):
         MCP_TOOLS["analyze_citations"].validate_arguments({"cluster_id": 123})
@@ -737,7 +782,38 @@ class TestAnalyzeCitationsClusterId:
             "Pistol Assn., Inc. v. Bruen",
         ]
 
-    async def test_empty_cluster_raises(self, cl_client):
+    async def test_empty_cluster_returns_an_error(self, cl_client):
         serve(cl_client, cluster_opinions={})
-        with pytest.raises(ValueError, match="no opinions"):
-            await AnalyzeCitationsTool().call({"cluster_id": 5})
+        result = await tool_result(AnalyzeCitationsTool(), {"cluster_id": 5})
+        assert result == {
+            "cluster_id": 5,
+            "error": "Cluster 5 has no opinions.",
+        }
+
+    async def test_missing_opinion_returns_an_error(self, cl_client):
+        cl_client.opinions.get.side_effect = api_error(404)
+        result = await tool_result(AnalyzeCitationsTool(), {"opinion_id": 10})
+        assert result == {
+            "opinion_id": 10,
+            "error": "No opinion found with id 10.",
+        }
+
+    async def test_missing_main_opinion_names_the_cluster(self, cl_client):
+        serve(cl_client, cluster_opinions={5: [10, 11]})
+        cl_client.opinions.get.side_effect = api_error(404)
+        result = await tool_result(AnalyzeCitationsTool(), {"cluster_id": 5})
+        assert result == {
+            "cluster_id": 5,
+            "opinion_id": 10,
+            "error": "No opinion found with id 10.",
+        }
+
+    async def test_unknown_cluster_returns_an_error(self, cl_client):
+        cl_client.opinions.list = MagicMock(
+            side_effect=api_error(400, {"cluster": ["Select a valid choice."]})
+        )
+        result = await tool_result(ReadDocumentTool(), {"cluster_id": 5})
+        assert result == {
+            "cluster_id": 5,
+            "error": "No cluster found with id 5.",
+        }

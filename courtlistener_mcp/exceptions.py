@@ -59,6 +59,18 @@ class UpstreamCourtListenerError(ToolError):
         self.status = status
 
 
+class MissingDataError(Exception):
+    """The request was fine, but CourtListener doesn't have the data.
+
+    ``MCPTool`` returns it as an ``error`` result, after the ``ids``
+    given, instead of raising, so it isn't reported to Sentry.
+    """
+
+    def __init__(self, message: str, **ids: int) -> None:
+        super().__init__(message)
+        self.ids = ids
+
+
 class WikiAPIError(Exception):
     """The wiki's API answered with an error, or could not be reached.
 

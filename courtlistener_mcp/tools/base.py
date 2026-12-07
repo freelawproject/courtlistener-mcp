@@ -23,6 +23,7 @@ from mcp.types import TextContent, ToolAnnotations
 from pydantic import Field
 
 from courtlistener_mcp.exceptions import (
+    MissingDataError,
     SentryExemptToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
@@ -341,6 +342,8 @@ class MCPTool(Tool):
             if isinstance(translated, ToolError):
                 raise translated from exc
             result = translated
+        except MissingDataError as exc:
+            result = {**exc.ids, "error": str(exc)}
         except WikiAPIError as exc:
             raise WikiToolError(
                 str(exc), tool_name=self.name, status=exc.status

@@ -1,6 +1,6 @@
 """Document text falls back across text fields and reports its source."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -12,6 +12,7 @@ from courtlistener_mcp.session import get_session
 from courtlistener_mcp.tools.analyze_citations import AnalyzeCitationsTool
 from courtlistener_mcp.tools.read_document import ReadDocumentTool
 from courtlistener_mcp.tools.search_document import SearchDocumentTool
+from tests.helpers import FakeIterator
 
 pytestmark = pytest.mark.usefixtures("memory_session")
 
@@ -125,7 +126,27 @@ class TestTextSourceInResponses:
         serve(cl_client, {})
         result = await ReadDocumentTool().call({"opinion_id": 1})
         assert "text_source" not in result
-        assert result["error"] == "No text is available for this document."
+        assert result["error"].startswith(
+            "Text not available for opinion 1. If this id came from a search "
+            "result it may be a cluster_id"
+        )
+
+    async def test_no_text_in_cluster_mode_has_no_id_hint(self, cl_client):
+        serve(cl_client, {})
+        cl_client.opinions.list = MagicMock(
+            return_value=FakeIterator([{"id": 10}])
+        )
+        result = await SearchDocumentTool().call(
+            {"cluster_id": 5, "query": "x"}
+        )
+        assert result["error"] == (
+            "Text not available for opinion 10 of cluster 5."
+        )
+
+    async def test_no_text_for_recap_document(self, cl_client):
+        serve(cl_client, recap={})
+        result = await ReadDocumentTool().call({"recap_document_id": 7})
+        assert result["error"] == "Text not available for RECAP document 7."
 
     @pytest.mark.usefixtures("stdio_credential")
     async def test_analyze_citations_verifies_citations_from_fallback_markup(
