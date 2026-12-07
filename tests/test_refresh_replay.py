@@ -255,6 +255,17 @@ class TestDuplicateRefresh:
         assert first is not None and second == first
         assert cl.await_count == 1
 
+    async def test_a_rejected_refresh_reaches_the_client_as_invalid_grant(
+        self,
+    ):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await proxy._upstream_token_store.delete(key="grant-1")
+
+        with pytest.raises(TokenError) as raised:
+            await refresh(proxy, token)
+
+        assert raised.value.error == "invalid_grant"
+
     async def test_a_duplicate_that_waits_too_long_asks_to_retry(
         self, memory_session, monkeypatch
     ):
