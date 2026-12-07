@@ -8,6 +8,7 @@ Features:
 -
 
 Changes:
+- Upgrade `courtlistener-api-client` from 2.1.0 to 2.1.1, so `__in` on a choice filter such as `jurisdiction` no longer crashes `call_endpoint`.
 - Client disconnects are no longer reported to Sentry; `mcp_client_disconnects_total` counts them by `path` instead. A Redis call that times out or can't connect, which falls back to a cache miss, now logs a warning instead of an error.
 
 Fixes:
