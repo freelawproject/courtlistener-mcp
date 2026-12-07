@@ -250,7 +250,7 @@ def degrade_on_connection_error(op: str) -> Iterator[None]:
     try:
         yield
     except (redis.ConnectionError, redis.TimeoutError) as exc:
-        logger.error("redis %s failed; degrading to miss: %s", op, exc)
+        logger.warning("redis %s failed; degrading to miss: %s", op, exc)
 
 
 class RedisSession(Session):
