@@ -10,9 +10,10 @@ from cryptography.fernet import Fernet, InvalidToken
 from mcp.shared.auth import OAuthToken
 from pydantic import BaseModel
 
-# How long a rotated refresh token can fetch the tokens its rotation issued.
-# FastMCP ends the grant on a replay after its own 60 seconds.
-REFRESH_REPLAY_SECONDS = 60
+# How long a rotated refresh token can fetch the tokens its rotation issued:
+# long enough for a client that gave up on a slow refresh to time out, back
+# off and retry. After that the old token is refused, but its grant lives on.
+REFRESH_REPLAY_SECONDS = 300
 
 # How long a duplicate waits for the refresh in flight: longer than
 # UPSTREAM_TIMEOUT_SECONDS, shorter than the load balancers' 60-second idle

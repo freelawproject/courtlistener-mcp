@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import key_value.aio._utils.managed_entry as managed_entry
 import pytest
 from fastmcp.server.auth.oauth_proxy.models import (
     JTIMapping,
@@ -18,17 +20,21 @@ from fastmcp.server.auth.oauth_proxy.models import (
 from key_value.aio.stores.memory import MemoryStore
 from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from prometheus_client import REGISTRY
 from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockNotOwnedError
 from starlette.applications import Starlette
+from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from courtlistener_mcp.auth import proxy as proxy_module
 from courtlistener_mcp.auth.proxy import (
     UPSTREAM_TIMEOUT_SECONDS,
     CourtListenerOAuthProxy,
+    MarkRevocation,
     RetryRefreshPending,
+    _revoking,
 )
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
@@ -77,7 +83,9 @@ CL_TOKENS = {
 }
 
 
-async def signed_in(refresh: AsyncMock) -> tuple[CourtListenerOAuthProxy, str]:
+async def signed_in(
+    refresh: AsyncMock, **options
+) -> tuple[CourtListenerOAuthProxy, str]:
     """A proxy holding one grant, and the client's refresh token for it."""
     proxy = CourtListenerOAuthProxy(
         upstream_authorization_endpoint="https://example.test/o/authorize/",
@@ -88,6 +96,7 @@ async def signed_in(refresh: AsyncMock) -> tuple[CourtListenerOAuthProxy, str]:
         base_url=settings.mcp_base_url,
         client_storage=MemoryStore(),
         jwt_signing_key="test-signing-key",
+        **options,
     )
     proxy.set_mcp_path("/mcp")
     now = time.time()
@@ -147,6 +156,69 @@ async def grant_alive(proxy) -> bool:
     return await proxy._upstream_token_store.get(key="grant-1") is not None
 
 
+async def age_rotation(proxy, token: str, seconds: float) -> None:
+    """Make *token*'s rotation look *seconds* old."""
+    key = _hash_token(token)
+    rotated = await proxy._rotated_refresh_store.get(key=key)
+    assert rotated is not None
+    await proxy._rotated_refresh_store.put(
+        key=key,
+        value=rotated.model_copy(
+            update={"rotated_at": rotated.rotated_at - seconds}
+        ),
+    )
+
+
+OUTCOMES = ("concurrent", "replayed", "refused")
+
+
+@pytest.fixture
+def reuses() -> ReuseCounter:
+    return ReuseCounter()
+
+
+class ReuseCounter:
+    """Counts and seconds of ``mcp_refresh_token_reuse_seconds`` observed
+    since the test started, by outcome."""
+
+    def __init__(self) -> None:
+        self.start = {o: self._read(o) for o in OUTCOMES}
+
+    @staticmethod
+    def _read(outcome: str) -> tuple[float, float]:
+        def sample(suffix: str) -> float:
+            value = REGISTRY.get_sample_value(
+                f"mcp_refresh_token_reuse_seconds_{suffix}",
+                {"outcome": outcome},
+            )
+            return value or 0.0
+
+        return sample("count"), sample("sum")
+
+    def counts(self) -> dict[str, int]:
+        return {
+            o: int(n)
+            for o in OUTCOMES
+            if (n := self._read(o)[0] - self.start[o][0])
+        }
+
+    def seconds(self, outcome: str) -> float:
+        return self._read(outcome)[1] - self.start[outcome][1]
+
+
+async def revoke(proxy, token, who=None) -> None:
+    """What the SDK's revocation handler does with a refresh token, inside
+    the ``/revoke`` route."""
+    who = who or client()
+    reset = _revoking.set(True)
+    try:
+        loaded = await proxy.load_refresh_token(who, token)
+        if loaded is not None and loaded.client_id == who.client_id:
+            await proxy.revoke_token(loaded)
+    finally:
+        _revoking.reset(reset)
+
+
 class TestDuplicateRefresh:
     async def test_concurrent_duplicates_refresh_upstream_once(self):
         cl = upstream(CL_TOKENS)
@@ -196,22 +268,116 @@ class TestDuplicateRefresh:
             await refresh(proxy, token, client("https://other.test/")) is None
         )
 
-    async def test_a_replay_after_the_window_still_ends_the_grant(self):
-        proxy, token = await signed_in(upstream(CL_TOKENS))
-        await refresh(proxy, token)
-        key = _hash_token(token)
-        await proxy._refresh_replay_store.delete(key=key)
-        rotated = await proxy._rotated_refresh_store.get(key=key)
-        assert rotated is not None
-        await proxy._rotated_refresh_store.put(
-            key=key,
-            value=rotated.model_copy(update={"rotated_at": time.time() - 120}),
+    async def test_a_reuse_after_the_window_is_refused_but_the_grant_lives(
+        self, reuses
+    ):
+        cl = upstream(
+            CL_TOKENS, {**CL_TOKENS, "refresh_token": "cl-refresh-3"}
         )
+        proxy, token = await signed_in(cl)
+        first = await refresh(proxy, token)
+        await proxy._refresh_replay_store.delete(key=_hash_token(token))
+        await age_rotation(proxy, token, 900)
         proxy._revoke_upstream = AsyncMock()
 
         assert await refresh(proxy, token) is None
-        assert not await grant_alive(proxy)
-        proxy._revoke_upstream.assert_awaited_once()
+        assert await grant_alive(proxy)
+        proxy._revoke_upstream.assert_not_awaited()
+        assert first is not None and first.refresh_token is not None
+        assert isinstance(
+            await refresh(proxy, first.refresh_token), OAuthToken
+        )
+        assert reuses.counts() == {"refused": 1}
+        assert 900 <= reuses.seconds("refused") < 910
+
+    @pytest.mark.parametrize("age", [90, 290])
+    async def test_a_duplicate_within_five_minutes_is_replayed(
+        self, monkeypatch, age
+    ):
+        cl = upstream(CL_TOKENS)
+        proxy, token = await signed_in(cl)
+        first = await refresh(proxy, token)
+        await age_rotation(proxy, token, age)
+        real_now = managed_entry.now
+        monkeypatch.setattr(
+            managed_entry, "now", lambda: real_now() + timedelta(seconds=age)
+        )
+
+        second = await refresh(proxy, token)
+
+        assert first is not None and second is not None
+        assert second.access_token == first.access_token
+        assert cl.await_count == 1
+        assert await grant_alive(proxy)
+
+    async def test_a_duplicate_after_five_minutes_is_refused(
+        self, monkeypatch, reuses
+    ):
+        cl = upstream(CL_TOKENS)
+        proxy, token = await signed_in(cl)
+        first = await refresh(proxy, token)
+        await age_rotation(proxy, token, 310)
+        real_now = managed_entry.now
+        monkeypatch.setattr(
+            managed_entry, "now", lambda: real_now() + timedelta(seconds=310)
+        )
+
+        assert await refresh(proxy, token) is None
+        assert reuses.counts() == {"refused": 1}
+        assert cl.await_count == 1
+        assert await grant_alive(proxy)
+        assert first is not None and first.refresh_token is not None
+        assert isinstance(
+            await refresh(proxy, first.refresh_token), OAuthToken
+        )
+
+    async def test_a_late_duplicate_counts_as_replayed(self, reuses):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await refresh(proxy, token)
+        key = _hash_token(token)
+        replay = await proxy._refresh_replay_store.get(key=key)
+        assert replay is not None
+        await proxy._refresh_replay_store.put(
+            key=key,
+            value=replay.model_copy(
+                update={"issued_at": replay.issued_at - 90}
+            ),
+        )
+
+        await refresh(proxy, token)
+
+        assert reuses.counts() == {"replayed": 1}
+        assert 90 <= reuses.seconds("replayed") < 100
+
+    async def test_a_concurrent_duplicate_counts_as_concurrent(self, reuses):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+
+        await asyncio.gather(refresh(proxy, token), refresh(proxy, token))
+
+        assert reuses.counts() == {"concurrent": 1}
+
+    async def test_tokens_that_were_never_rotated_are_not_counted(
+        self, reuses
+    ):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await refresh(proxy, token)
+        await proxy._refresh_replay_store.delete(key=_hash_token(token))
+
+        assert await refresh(proxy, "not-a-token") is None
+        assert (
+            await refresh(proxy, token, client("https://other.test/")) is None
+        )
+        assert reuses.counts() == {}
+
+    async def test_an_unreadable_rotation_record_is_still_a_refusal(self):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await refresh(proxy, token)
+        await proxy._refresh_replay_store.delete(key=_hash_token(token))
+        proxy._rotated_refresh_store.get = AsyncMock(
+            side_effect=ConnectionError("store down")
+        )
+
+        assert await refresh(proxy, token) is None
 
     async def test_a_failed_refresh_asks_the_duplicate_to_retry(self):
         cl = upstream(TimeoutError("slow"), CL_TOKENS)
@@ -342,6 +508,113 @@ class TestDuplicateRefresh:
         first = await refresh(proxy, token)
 
         assert await refresh(proxy, token, scopes=SCOPES[::-1]) == first
+
+
+class TestRevocation:
+    @pytest.mark.parametrize("replay_kept", [True, False])
+    async def test_revoking_a_rotated_refresh_token_ends_its_grant(
+        self, reuses, replay_kept
+    ):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        first = await refresh(proxy, token)
+        if not replay_kept:
+            await proxy._refresh_replay_store.delete(key=_hash_token(token))
+            await age_rotation(proxy, token, 900)
+        proxy._revoke_upstream = AsyncMock()
+
+        await revoke(proxy, token)
+
+        assert reuses.counts() == {}
+        assert not await grant_alive(proxy)
+        proxy._revoke_upstream.assert_awaited_once_with("cl-refresh-2")
+        assert await refresh(proxy, token) is None
+        assert first is not None and first.refresh_token is not None
+        with pytest.raises(TokenError):
+            await refresh(proxy, first.refresh_token)
+
+    async def test_revoking_the_live_refresh_token_still_ends_its_grant(self):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        proxy._revoke_upstream = AsyncMock()
+
+        await revoke(proxy, token)
+
+        assert not await grant_alive(proxy)
+        proxy._revoke_upstream.assert_awaited_once_with("cl-refresh-1")
+
+    async def test_another_client_cannot_revoke_a_rotated_token(self):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await refresh(proxy, token)
+        await proxy._refresh_replay_store.delete(key=_hash_token(token))
+
+        await revoke(proxy, token, client("https://other.test/"))
+
+        assert await grant_alive(proxy)
+
+    async def test_the_proxy_marks_its_revocation_route(self):
+        proxy, _ = await signed_in(
+            upstream(CL_TOKENS),
+            upstream_revocation_endpoint="https://example.test/o/revoke_token/",
+        )
+        (revoke_route,) = [
+            route
+            for route in proxy.get_routes("/mcp")
+            if isinstance(route, Route) and route.path == "/revoke"
+        ]
+
+        assert isinstance(revoke_route.app, MarkRevocation)
+
+    @pytest.mark.parametrize("hint", [None, "refresh_token", "access_token"])
+    async def test_a_revocation_request_ends_a_rotated_tokens_grant(
+        self, reuses, hint
+    ):
+        proxy, token = await signed_in(
+            upstream(CL_TOKENS),
+            upstream_revocation_endpoint="https://example.test/o/revoke_token/",
+        )
+        await proxy.register_client(
+            client().model_copy(
+                update={
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                }
+            )
+        )
+        await refresh(proxy, token)
+        await proxy._refresh_replay_store.delete(key=_hash_token(token))
+        await age_rotation(proxy, token, 900)
+        proxy._revoke_upstream = AsyncMock()
+        form = {"token": token, "client_id": CLIENT_ID, "client_secret": ""}
+        if hint:
+            form["token_type_hint"] = hint
+        app = Starlette(routes=proxy.get_routes("/mcp"))
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=settings.mcp_base_url,
+        ) as http:
+            response = await http.post("/revoke", data=form)
+
+        assert response.status_code == 200
+        assert not await grant_alive(proxy)
+        proxy._revoke_upstream.assert_awaited_once_with("cl-refresh-2")
+        assert reuses.counts() == {}
+        assert _revoking.get() is False
+
+    async def test_the_mark_lasts_only_for_the_request(self):
+        seen = []
+
+        async def endpoint(scope, receive, send):
+            seen.append(_revoking.get())
+            await JSONResponse({})(scope, receive, send)
+
+        app = Starlette(routes=[Route("/revoke", MarkRevocation(endpoint))])
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            await http.post("/revoke")
+
+        assert seen == [True]
+        assert _revoking.get() is False
 
 
 class TestTimings:
