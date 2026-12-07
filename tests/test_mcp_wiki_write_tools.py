@@ -5,6 +5,7 @@ import json
 import logging
 
 import pytest
+from fastmcp import Client
 from fastmcp.server.auth.auth import AccessToken
 
 from courtlistener_mcp import session as session_module
@@ -27,6 +28,8 @@ from courtlistener_mcp.lib.wiki_edits import (
     apply_edits,
     with_final_newline_of,
 )
+from courtlistener_mcp.server.main import create_mcp_server
+from courtlistener_mcp.server.middleware import RECONNECT_MESSAGE
 from courtlistener_mcp.session import InMemorySession, set_session
 from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS, settings
 from courtlistener_mcp.tokens import TokenKind
@@ -1223,23 +1226,6 @@ class TestDiscard:
 
 
 @pytest.mark.asyncio
-async def test_another_client_of_the_same_user_cannot_save_it(sign_in, wiki):
-    _, proposal = await propose({"content": "new"})
-    token = access_token()
-    sign_in(
-        AccessToken(
-            token=token.token,
-            client_id="another-app",
-            scopes=token.scopes,
-            claims=token.claims,
-        )
-    )
-    with pytest.raises(WikiAPIError, match="no longer waiting"):
-        await confirm(proposal)
-    assert saves(wiki) == []
-
-
-@pytest.mark.asyncio
 async def test_discarding_drops_the_proposal(sign_in, wiki):
     _, proposal = await propose({"content": "new"})
     result = await WikiDiscardEditTool().call({"token": proposal["token"]})
@@ -1742,3 +1728,32 @@ async def test_a_preview_404_thats_not_the_wikis_isnt_a_missing_directory(
     set_wiki_write(monkeypatch, no_endpoint)
     result = await WikiProposeNewPageTool().call(CREATE)
     assert result.meta[PROPOSAL_META_KEY]["new_preview"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_save_without_the_scopes_is_refused_and_kept(
+    sign_in, wiki, monkeypatch
+):
+    """Through a real client, the refusal reaches the view as the text it
+    looks for, and the proposal is still there to save afterwards."""
+    _, proposal = await propose({"content": "new"})
+    unscoped = AccessToken(
+        token="token-alice",
+        client_id="c",
+        scopes=["openid", "api"],
+        claims={"token_kind": TokenKind.OAUTH, "user_hash": "alice"},
+    )
+    for module in ("server.middleware", "metrics"):
+        monkeypatch.setattr(
+            f"courtlistener_mcp.{module}.get_access_token", lambda: unscoped
+        )
+    async with Client(create_mcp_server()) as client:
+        result = await client.call_tool(
+            "wiki_confirm_edit",
+            {"token": proposal["token"]},
+            raise_on_error=False,
+        )
+    assert result.is_error
+    assert result.content[0].text.startswith(RECONNECT_MESSAGE)
+    assert saves(wiki) == []
+    assert (await confirm(proposal))["revision"] == 4

@@ -17,8 +17,6 @@ from courtlistener_mcp.settings import (
     settings,
 )
 from courtlistener_mcp.tokens import (
-    NO_CLIENT_ID,
-    UNKNOWN_CLIENT_ID,
     TokenInfo,
     TokenKind,
 )
@@ -55,7 +53,7 @@ class CachedTokenVerifier(TokenVerifier):
             )
         return AccessToken(
             token=token,
-            client_id=self.client_id(info),
+            client_id="courtlistener-mcp",
             # API tokens have no scopes of their own; echo the required set.
             scopes=(
                 info["scopes"]
@@ -69,13 +67,6 @@ class CachedTokenVerifier(TokenVerifier):
                 "cached": cached,
             },
         )
-
-    def client_id(self, info: TokenInfo) -> str:
-        """The OAuth client *info* belongs to. API tokens have none; an
-        OAuth token whose introspection gave no client id is unknown."""
-        if self.kind == TokenKind.API:
-            return NO_CLIENT_ID
-        return info.get("client_id") or UNKNOWN_CLIENT_ID
 
 
 class OAuthTokenVerifier(CachedTokenVerifier):
@@ -126,7 +117,6 @@ class OAuthTokenVerifier(CachedTokenVerifier):
         exp = data.get("exp")
         return TokenInfo(
             user_hash=hmac_hex(str(sub)),
-            client_id=data.get("client_id"),
             scopes=str(data.get("scope") or "").split(),
             expires_at=int(exp) if exp else None,
         )
