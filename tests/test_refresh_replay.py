@@ -7,6 +7,7 @@ import time
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from fastmcp.server.auth.oauth_proxy.models import (
     JTIMapping,
@@ -20,11 +21,14 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockNotOwnedError
+from starlette.applications import Starlette
+from starlette.routing import Route
 
 from courtlistener_mcp.auth import proxy as proxy_module
 from courtlistener_mcp.auth.proxy import (
     UPSTREAM_TIMEOUT_SECONDS,
     CourtListenerOAuthProxy,
+    RetryRefreshPending,
 )
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
@@ -225,6 +229,32 @@ class TestDuplicateRefresh:
         assert isinstance(await refresh(proxy, token), OAuthToken)
         assert cl.await_count == 2
 
+    async def test_a_duplicate_just_after_the_rotation_gets_the_same_tokens(
+        self,
+    ):
+        cl = upstream(CL_TOKENS)
+        proxy, token = await signed_in(cl)
+        rotated = asyncio.Event()
+        put = proxy._refresh_replay_store.put
+
+        async def slow_put(**kwargs):
+            rotated.set()
+            await asyncio.sleep(0.05)
+            await put(**kwargs)
+
+        proxy._refresh_replay_store.put = slow_put
+
+        async def duplicate():
+            await rotated.wait()
+            return await refresh(proxy, token)
+
+        first, second = await asyncio.gather(
+            refresh(proxy, token), duplicate()
+        )
+
+        assert first is not None and second == first
+        assert cl.await_count == 1
+
     async def test_a_duplicate_that_waits_too_long_asks_to_retry(
         self, memory_session, monkeypatch
     ):
@@ -320,6 +350,32 @@ class TestTimings:
             < load_balancer_idle_timeout
             < REFRESH_LOCK_SECONDS
         )
+
+
+class TestRetryResponse:
+    async def test_the_token_route_answers_a_pending_refresh_with_503(self):
+        async def pending(scope, receive, send):
+            raise RefreshPending("a refresh with this token is in flight")
+
+        app = Starlette(routes=[Route("/token", RetryRefreshPending(pending))])
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            response = await http.post("/token")
+
+        assert response.status_code == 503
+        assert response.headers["Retry-After"] == "1"
+        assert response.json()["error"] == "temporarily_unavailable"
+
+    async def test_the_proxy_wraps_its_token_route(self):
+        proxy, _ = await signed_in(upstream(CL_TOKENS))
+        (token_route,) = [
+            route
+            for route in proxy.get_routes("/mcp")
+            if isinstance(route, Route) and route.path == "/token"
+        ]
+
+        assert isinstance(token_route.app.app, RetryRefreshPending)
 
 
 class TestSealedReplay:

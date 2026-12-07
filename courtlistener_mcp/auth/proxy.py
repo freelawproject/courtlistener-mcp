@@ -32,9 +32,11 @@ from starlette.applications import Starlette
 from starlette.authentication import AuthCredentials
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import HTTPConnection
+from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
@@ -129,16 +131,26 @@ class CourtListenerOAuthProxy(OAuthProxy):
     ) -> RefreshToken | None:
         """A live refresh token, or one rotated in the last
         ``REFRESH_REPLAY_SECONDS``, whose tokens are replayed."""
-        if (
-            replay := await self._refresh_replay(client, refresh_token)
-        ) is not None:
-            return RefreshToken(
-                token=refresh_token,
-                client_id=replay.client_id,
-                scopes=replay.scopes,
-                expires_at=None,
-            )
-        return await super().load_refresh_token(client, refresh_token)
+        replay = await self._refresh_replay(client, refresh_token)
+        if replay is None:
+            loaded = await super().load_refresh_token(client, refresh_token)
+            if loaded is not None:
+                return loaded
+            # A twin may have rotated it and not yet stored its tokens.
+            async with get_session().lock(
+                f"refresh:{_hash_token(refresh_token)}",
+                REFRESH_LOCK_SECONDS,
+                REFRESH_WAIT_SECONDS,
+            ):
+                replay = await self._refresh_replay(client, refresh_token)
+            if replay is None:
+                return None
+        return RefreshToken(
+            token=refresh_token,
+            client_id=replay.client_id,
+            scopes=replay.scopes,
+            expires_at=None,
+        )
 
     async def exchange_refresh_token(
         self,
@@ -252,6 +264,10 @@ class CourtListenerOAuthProxy(OAuthProxy):
             if isinstance(route, Route)
             and route.path == "/.well-known/oauth-authorization-server"
         ]
+        for route in routes:
+            if isinstance(route, Route) and route.path == "/token":
+                cors = cast(CORSMiddleware, route.app)
+                cors.app = RetryRefreshPending(cors.app)
         return routes + alias
 
     async def get_client(
@@ -284,6 +300,28 @@ class CourtListenerOAuthProxy(OAuthProxy):
             # client presents, as DCR would have let it register anyway.
             client.allow_unregistered_redirect_uris = True
         return client
+
+
+class RetryRefreshPending:
+    """Answer ``RefreshPending`` with a 503 the client can retry."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        try:
+            await self.app(scope, receive, send)
+        except RefreshPending as exc:
+            logger.info("Asked a duplicate refresh to retry: %s", exc)
+            response = JSONResponse(
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": str(exc),
+                },
+                status_code=503,
+                headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+            await response(scope, receive, send)
 
 
 class CourtListenerAuthBackend(BearerAuthBackend):
