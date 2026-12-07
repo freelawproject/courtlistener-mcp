@@ -342,12 +342,16 @@ class InMemorySession(Session):
         lock, users = self._locks.get(name, (asyncio.Lock(), 0))
         self._locks[name] = (lock, users + 1)
         try:
-            state = LockState.WAITED if lock.locked() else LockState.FREE
-            try:
-                await asyncio.wait_for(lock.acquire(), wait)
-                acquired = True
-            except TimeoutError:
-                state, acquired = LockState.BUSY, False
+            if not lock.locked():
+                await lock.acquire()
+                state = LockState.FREE
+            else:
+                try:
+                    await asyncio.wait_for(lock.acquire(), wait)
+                    state = LockState.WAITED
+                except TimeoutError:
+                    state = LockState.BUSY
+            acquired = state is not LockState.BUSY
             try:
                 yield state
             finally:
