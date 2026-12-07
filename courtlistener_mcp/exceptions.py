@@ -5,6 +5,7 @@ import logging
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 from starlette.requests import ClientDisconnect
 
 
@@ -50,6 +51,27 @@ class SessionDataNotFoundError(ToolError):
         self.argument_name = argument_name
 
 
+class SessionUnavailableError(Exception):
+    """The session store couldn't be reached to keep or read state that
+    can't be treated as a cache miss, such as a proposed wiki change."""
+
+
+class SessionStoreError(Exception):
+    """A tool couldn't do its work because the session store is down; its
+    message is for the user. ``MCPTool`` raises it as a
+    ``SessionStoreToolError``."""
+
+
+class SessionStoreToolError(ToolError):
+    """A tool's session store outage, reported apart from the upstream
+    services' errors: the server's own store, not CourtListener or the
+    wiki."""
+
+    def __init__(self, message: str, tool_name: str) -> None:
+        super().__init__(message)
+        self.tool_name = tool_name
+
+
 class UpstreamCourtListenerError(ToolError):
     """The upstream CL request failed: 5xx or transport error."""
 
@@ -72,21 +94,35 @@ class MissingDataError(Exception):
 
 
 class WikiAPIError(Exception):
-    """The wiki's API answered with an error, or could not be reached.
+    """A wiki request failed: the wiki's API answered with an error, or
+    the request didn't get an answer.
 
-    ``status`` is the HTTP status, or ``"connection"``.
+    ``status`` is the HTTP status, or one of ``"unreachable"`` (nothing
+    was sent), ``"connection"`` (the request failed partway, so a write
+    may have landed) and ``"bad_response"`` (a success the server couldn't
+    read). ``code`` is the wiki's own error code, such as ``"locked"``,
+    when it gave one.
     """
 
-    def __init__(self, message: str, status: str) -> None:
+    def __init__(
+        self, message: str, status: str, code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 class WikiToolError(ToolError):
-    """A tool's wiki request failed; see ``WikiAPIError.status``."""
+    """A tool's wiki request failed; see ``WikiAPIError.status``. A 4xx is
+    the wiki refusing a request (no such page, a stale revision, no
+    permission), logged as a warning; anything else is an error, including
+    a 401, the wiki rejecting a sign-in this server accepted."""
 
     def __init__(self, message: str, tool_name: str, status: str) -> None:
-        super().__init__(message)
+        refused = status.startswith("4") and status != "401"
+        super().__init__(
+            message, log_level=logging.WARNING if refused else logging.ERROR
+        )
         self.tool_name = tool_name
         self.status = status
 
@@ -117,6 +153,10 @@ def before_send(event, hint):
     - UnauthorizedToolErrors tagged by tool.
     - UpstreamCourtListenerErrors keyed by status, tagged by tool and status.
     - WikiToolErrors likewise.
+    - SessionStoreToolErrors grouped as one issue, tagged by tool.
+    - The local variables of every frame dropped from an event that passed
+      through code handling private wiki content (see
+      ``drop_private_frame_variables``).
     - SessionDataNotFoundErrors tagged by tool and field.
     """
     # Message-only: always a duplicate of an exception event grouped below.
@@ -151,6 +191,9 @@ def before_send(event, hint):
                 "upstream_status": exc.status,
             }
         )
+    elif isinstance(exc, SessionStoreToolError):
+        event["fingerprint"] = ["session-store"]
+        event.setdefault("tags", {}).update({"tool": exc.tool_name})
     elif isinstance(exc, WikiToolError):
         event["fingerprint"] = ["wiki", exc.status]
         event.setdefault("tags", {}).update(
@@ -177,4 +220,81 @@ def before_send(event, hint):
                 "error_kind": ",".join(validation_error_kinds(exc)),
             }
         )
+    drop_private_frame_variables(event)
+    return event
+
+
+# Modules whose frames hold private wiki page content, or a confirmation
+# token, in local variables of any name: their variables aren't sent. The
+# event scrubber (``SCRUBBED_KEYS``) catches the same values under known
+# names in other frames, such as a tool's ``arguments``.
+PRIVATE_FRAME_MODULES = (
+    # Also lib.wiki_edits.
+    "courtlistener_mcp.lib.wiki",
+    "courtlistener_mcp.tools.wiki_",
+    "courtlistener_mcp.session",
+    # Its frames hold the call's context, arguments and all.
+    "courtlistener_mcp.server.middleware",
+)
+
+# Keys the event scrubber blanks wherever they appear in an event, nested
+# ones included, on top of Sentry's defaults (which include ``token``):
+# wiki page content, edits, proposals and request bodies.
+SCRUBBED_KEYS = (
+    "content",
+    "edits",
+    "proposal",
+    "body",
+    "stored",
+    "old_source",
+    "new_source",
+    "html",
+    "diff",
+)
+
+
+def event_scrubber() -> EventScrubber:
+    """Sentry's scrubber, with ``SCRUBBED_KEYS`` added to its defaults and
+    run through nested values too, such as a frame's ``arguments`` dict."""
+    return EventScrubber(
+        denylist=[*DEFAULT_DENYLIST, *SCRUBBED_KEYS], recursive=True
+    )
+
+
+def drop_private_frame_variables(event: dict) -> None:
+    """Drop the local variables of *event*'s stack frames if any of them,
+    in any exception of its chain, is in ``PRIVATE_FRAME_MODULES``: then
+    the others may hold the same content too, inside objects the scrubber
+    can't see into (FastMCP's middleware context, an HTTP library's
+    request body), which Sentry sends as their ``repr``."""
+    frames = [
+        frame
+        for value in (event.get("exception") or {}).get("values") or []
+        for frame in (value.get("stacktrace") or {}).get("frames") or []
+    ]
+    if any(
+        (frame.get("module") or "").startswith(PRIVATE_FRAME_MODULES)
+        for frame in frames
+    ):
+        for frame in frames:
+            frame.pop("vars", None)
+
+
+# Tool arguments Sentry's MCP integration records on spans that may hold
+# private wiki content, or a live confirmation token.
+SCRUBBED_TOOL_ARGUMENTS = ("token", "content", "edits")
+
+
+def before_send_transaction(event, hint):
+    """Sentry ``before_send_transaction`` hook: blanks the tool arguments in
+    ``SCRUBBED_TOOL_ARGUMENTS``, which the MCP integration records on every
+    sampled tool span whatever ``send_default_pii`` says."""
+    keys = {f"mcp.request.argument.{name}" for name in SCRUBBED_TOOL_ARGUMENTS}
+    trace = (event.get("contexts") or {}).get("trace") or {}
+    for data in [trace.get("data")] + [
+        span.get("data") for span in event.get("spans") or []
+    ]:
+        if isinstance(data, dict):
+            for key in keys & data.keys():
+                data[key] = "[Filtered]"
     return event

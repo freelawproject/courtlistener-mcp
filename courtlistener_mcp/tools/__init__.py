@@ -35,7 +35,13 @@ from courtlistener_mcp.tools.unsubscribe_from_docket_alert import (
     UnsubscribeFromDocketAlertTool,
 )
 from courtlistener_mcp.tools.update_tag import UpdateTagTool
+from courtlistener_mcp.tools.wiki_confirm_edit import WikiConfirmEditTool
+from courtlistener_mcp.tools.wiki_discard_edit import WikiDiscardEditTool
 from courtlistener_mcp.tools.wiki_list_pages import WikiListPagesTool
+from courtlistener_mcp.tools.wiki_propose_edit import WikiProposeEditTool
+from courtlistener_mcp.tools.wiki_propose_new_page import (
+    WikiProposeNewPageTool,
+)
 from courtlistener_mcp.tools.wiki_read_page import WikiReadPageTool
 from courtlistener_mcp.tools.wiki_search import WikiSearchTool
 from courtlistener_mcp.tools.withdraw_prayer import WithdrawPrayerTool
@@ -70,5 +76,9 @@ MCP_TOOLS: dict[str, MCPTool] = {
         WikiListPagesTool(),
         WikiSearchTool(),
         WikiReadPageTool(),
+        WikiProposeEditTool(),
+        WikiConfirmEditTool(),
+        WikiDiscardEditTool(),
+        WikiProposeNewPageTool(),
     ]
 }

@@ -69,7 +69,7 @@ class Settings(BaseSettings):
         validation_alias="COURTLISTENER_OAUTH_SCOPES",
     )
 
-    # The Free Law Project wiki the wiki tools read.
+    # The Free Law Project wiki the wiki tools read and edit.
     wiki_base_url: str = "https://wiki.free.law"
 
     sentry_dsn: str | None = None
@@ -171,6 +171,9 @@ SESSION_TTL_SECONDS = 3600  # 1 hour
 
 # How long a cached document lives in the session store (shared across users).
 DOCUMENT_TTL_SECONDS = 3600  # 1 hour
+
+# How long a proposed wiki change waits for the user to save it.
+WIKI_EDIT_TTL_SECONDS = 30 * 60  # 30 minutes
 
 # How long each day's active-user set is kept.
 ACTIVE_USERS_TTL_SECONDS = 60 * 86400  # 60 days

@@ -25,6 +25,8 @@ from pydantic import Field
 from courtlistener_mcp.exceptions import (
     MissingDataError,
     SentryExemptToolError,
+    SessionStoreError,
+    SessionStoreToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
     UpstreamCourtListenerError,
@@ -142,7 +144,7 @@ class MCPTool(Tool):
             "get_input_schema must be implemented by subclass"
         )
 
-    async def call(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict | ToolResult:
         """The tool body; ``run`` validates, translates errors, serializes."""
         raise NotImplementedError("call must be implemented by subclass")
 
@@ -348,6 +350,8 @@ class MCPTool(Tool):
             raise WikiToolError(
                 str(exc), tool_name=self.name, status=exc.status
             ) from exc
+        except SessionStoreError as exc:
+            raise SessionStoreToolError(str(exc), tool_name=self.name) from exc
         except httpx.HTTPError as exc:
             raise UpstreamCourtListenerError(
                 f"Upstream CourtListener request failed: {exc}",
@@ -355,6 +359,8 @@ class MCPTool(Tool):
                 status="connection",
             ) from exc
 
+        if isinstance(result, ToolResult):
+            return result
         if not isinstance(result, dict):
             raise ValueError(f"Invalid result type: {type(result)}")
         return ToolResult(
@@ -416,10 +422,15 @@ class WikiTool(MCPTool):
     A sign-in without ``WIKI_SCOPES`` gets a message asking the user to
     reconnect, and the wiki is not called."""
 
-    async def call(self, arguments: dict) -> dict:
+    writes: ClassVar[bool] = False
+    """Whether the tool writes to the wiki as the user, which needs an
+    OAuth sign-in: API token and stdio sessions can only read the wiki,
+    and aren't shown the tools that write."""
+
+    async def call(self, arguments: dict) -> dict | ToolResult:
         if missing_wiki_scopes():
             return {"error": MISSING_WIKI_SCOPES_MESSAGE}
         return await self.call_wiki(arguments)
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call_wiki(self, arguments: dict) -> dict | ToolResult:
         raise NotImplementedError("call_wiki must be implemented by subclass")

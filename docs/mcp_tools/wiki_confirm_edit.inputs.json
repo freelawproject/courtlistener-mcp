@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "token": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32}$"
+    }
+  },
+  "required": [
+    "token"
+  ],
+  "additionalProperties": false
+}

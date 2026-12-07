@@ -109,3 +109,30 @@ jobs:
 
       - name: Run tox targets for ${{ matrix.python-version }}
         run: tox run -f py$(echo ${{ matrix.python-version }} | tr -d .)
+
+  view:
+    name: Review View Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --extra dev
+
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+
+      - name: Run the view's tests
+        env:
+          # Fail, rather than skip, if the browser is missing.
+          REQUIRE_BROWSER: "1"
+        run: uv run pytest tests/test_wiki_edit_view.py

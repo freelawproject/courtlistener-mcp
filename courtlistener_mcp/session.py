@@ -26,12 +26,14 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.dependencies import get_access_token
 from redis.exceptions import LockError
 
+from courtlistener_mcp.exceptions import SessionUnavailableError
 from courtlistener_mcp.settings import (
     ACTIVE_USERS_TTL_SECONDS,
     DOCUMENT_TTL_SECONDS,
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
     SESSION_TTL_SECONDS,
+    WIKI_EDIT_TTL_SECONDS,
     settings,
 )
 from courtlistener_mcp.tokens import TokenInfo, TokenKind
@@ -123,6 +125,22 @@ def user_key() -> str:
     return hmac_hex(token)
 
 
+def wiki_edit_key(token: str) -> str:
+    """Where the current user's proposed wiki change *token* is kept. It's
+    scoped to the OAuth client too, so a token that leaked from one app's
+    conversation can't be used from another app of the same user's. The
+    token is hashed, so it isn't in the key that monitoring records."""
+    access_token = get_access_token()
+    client = access_token.client_id if access_token is not None else ""
+    return f"mcp:{user_key()}:wiki-edit:{hmac_hex(client)}:{hmac_hex(token)}"
+
+
+def wiki_edit_discarded_key(token: str) -> str:
+    """Marks a proposed wiki change the user discarded, so a save still
+    running can't put it back for another try."""
+    return f"{wiki_edit_key(token)}:discarded"
+
+
 class Session:
     """Storage backend for MCP server state."""
 
@@ -134,6 +152,28 @@ class Session:
 
     async def _delete(self, key: str) -> None:
         raise NotImplementedError("_delete must be implemented by subclass")
+
+    # State that can't be treated as a cache miss, such as a proposed wiki
+    # change: a store outage raises ``SessionUnavailableError`` instead of
+    # degrading.
+
+    async def _store(self, key: str, value: str, ttl_seconds: int) -> None:
+        raise NotImplementedError("_store must be implemented by subclass")
+
+    async def _store_unless(
+        self, key: str, value: str, ttl_seconds: int, unless: str
+    ) -> bool:
+        """Store *key*, unless the key *unless* exists, in one step;
+        whether it was stored."""
+        raise NotImplementedError(
+            "_store_unless must be implemented by subclass"
+        )
+
+    async def _pop(self, key: str, mark: str | None = None) -> str | None:
+        """Get and delete *key* in one step, so two callers can't both get
+        it, and set the key *mark* (for ``WIKI_EDIT_TTL_SECONDS``) in the
+        same step, if given."""
+        raise NotImplementedError("_pop must be implemented by subclass")
 
     def lock(
         self, name: str, timeout: float, wait: float
@@ -194,6 +234,44 @@ class Session:
             DOCUMENT_TTL_SECONDS,
         )
 
+    async def store_wiki_edit(self, token: str, data: dict) -> None:
+        """Keep a proposed wiki change until the user saves it. It can't be
+        lost quietly, so a store outage raises ``SessionUnavailableError``."""
+        await self._store(
+            wiki_edit_key(token),
+            json.dumps(data, default=json_default),
+            WIKI_EDIT_TTL_SECONDS,
+        )
+
+    async def restore_wiki_edit(
+        self, token: str, data: dict, ttl_seconds: int
+    ) -> bool:
+        """Put back a proposed wiki change a save took out, for
+        *ttl_seconds*, so the user can try again; false, and not put back,
+        if the user discarded it meanwhile."""
+        return await self._store_unless(
+            wiki_edit_key(token),
+            json.dumps(data, default=json_default),
+            ttl_seconds,
+            wiki_edit_discarded_key(token),
+        )
+
+    async def pop_wiki_edit(self, token: str) -> dict | None:
+        """The current user's proposed wiki change *token*, removed so it
+        can be saved only once; None if it expired or was already saved or
+        discarded."""
+        raw = await self._pop(wiki_edit_key(token))
+        return None if raw is None else json.loads(raw)
+
+    async def discard_wiki_edit(self, token: str) -> dict | None:
+        """Remove the proposed wiki change *token* for good: a save still
+        running can't put it back. It's returned, or None if it was no
+        longer there."""
+        raw = await self._pop(
+            wiki_edit_key(token), wiki_edit_discarded_key(token)
+        )
+        return None if raw is None else json.loads(raw)
+
     async def get_token_info(
         self, token: str, kind: TokenKind
     ) -> TokenInfo | None:
@@ -253,6 +331,24 @@ def degrade_on_connection_error(op: str) -> Iterator[None]:
         logger.warning("redis %s failed; degrading to miss: %s", op, exc)
 
 
+@contextmanager
+def required(op: str) -> Iterator[None]:
+    """Raise any redis error, an outage or otherwise, as
+    ``SessionUnavailableError``: for state that can't degrade to a miss."""
+    try:
+        yield
+    except redis.RedisError as exc:
+        raise SessionUnavailableError(f"redis {op} failed: {exc}") from exc
+
+
+# SET a key unless another key exists, in one step.
+STORE_UNLESS_SCRIPT = """
+if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+"""
+
+
 class RedisSession(Session):
     """Redis-backed session storage, shared across workers."""
 
@@ -284,6 +380,33 @@ class RedisSession(Session):
     async def _delete(self, key: str) -> None:
         with degrade_on_connection_error("delete"):
             await self.client.delete(key)
+
+    async def _store(self, key: str, value: str, ttl_seconds: int) -> None:
+        with required("set"):
+            await self.client.set(key, value, ex=ttl_seconds)
+
+    async def _store_unless(
+        self, key: str, value: str, ttl_seconds: int, unless: str
+    ) -> bool:
+        with required("set"):
+            stored = await cast(
+                Awaitable[int],
+                self.client.eval(
+                    STORE_UNLESS_SCRIPT, 2, key, unless, value, ttl_seconds
+                ),
+            )
+        return bool(stored)
+
+    async def _pop(self, key: str, mark: str | None = None) -> str | None:
+        # GET and DEL in one transaction (GETDEL needs Redis 6.2).
+        with required("pop"):
+            async with self.client.pipeline(transaction=True) as pipe:
+                pipe.get(key)
+                pipe.delete(key)
+                if mark is not None:
+                    pipe.set(mark, "1", ex=WIKI_EDIT_TTL_SECONDS)
+                value, *_ = await pipe.execute()
+        return value
 
     async def mark_active(
         self, user_hash: str, credential: str, day: date
@@ -358,6 +481,27 @@ class InMemorySession(Session):
 
     async def _delete(self, key: str) -> None:
         self._data.pop(key, None)
+
+    async def _store(self, key: str, value: str, ttl_seconds: int) -> None:
+        await self._set(key, value, ttl_seconds)
+
+    # No awaits that yield between the check and the change, so each of
+    # these is one step.
+
+    async def _store_unless(
+        self, key: str, value: str, ttl_seconds: int, unless: str
+    ) -> bool:
+        if await self._get(unless) is not None:
+            return False
+        await self._set(key, value, ttl_seconds)
+        return True
+
+    async def _pop(self, key: str, mark: str | None = None) -> str | None:
+        value = await self._get(key)
+        self._data.pop(key, None)
+        if mark is not None:
+            await self._set(mark, "1", WIKI_EDIT_TTL_SECONDS)
+        return value
 
     @asynccontextmanager
     async def _lock(

@@ -16,7 +16,9 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from courtlistener_mcp.exceptions import SessionUnavailableError
 from courtlistener_mcp.session import (
+    STORE_UNLESS_SCRIPT,
     InMemorySession,
     RedisSession,
     Session,
@@ -29,6 +31,7 @@ from courtlistener_mcp.session import (
 from courtlistener_mcp.settings import (
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
+    WIKI_EDIT_TTL_SECONDS,
     settings,
 )
 from courtlistener_mcp.tokens import TokenKind
@@ -315,6 +318,25 @@ class TestRedisSessionDegradation:
         assert run(session.get_document("opinion", 42)) is None
         assert run(session.get_token_info("tok", "oauth")) is None
 
+    def test_wiki_edits_raise_instead_of_degrading(self, monkeypatch):
+        """A proposed wiki edit isn't a cache: losing it quietly would show
+        the user a change that can't be saved."""
+        monkeypatch.setenv("COURTLISTENER_API_TOKEN", "test-token")
+        session = self._failing_session(RedisConnectionError("dns"))
+        session._client.pipeline = MagicMock(
+            side_effect=RedisConnectionError("dns")
+        )
+        with pytest.raises(SessionUnavailableError):
+            run(session.store_wiki_edit("tok", {"path": "eng"}))
+        with pytest.raises(SessionUnavailableError):
+            run(session.pop_wiki_edit("tok"))
+
+    def test_wiki_edits_report_other_redis_errors_too(self, monkeypatch):
+        monkeypatch.setenv("COURTLISTENER_API_TOKEN", "test-token")
+        session = self._failing_session(ResponseError("READONLY replica"))
+        with pytest.raises(SessionUnavailableError):
+            run(session.store_wiki_edit("tok", {"path": "eng"}))
+
     def test_command_errors_still_raise(self):
         session = self._failing_session(
             ResponseError("WRONGTYPE Operation against a key")
@@ -437,3 +459,101 @@ class TestRedisActiveUsers:
         )
         assert run(session.mark_active("u1", "oauth", TODAY)) is False
         assert run(session.active_users("oauth", 7, TODAY)) is None
+
+
+class TestRedisStoreUnless:
+    def test_runs_the_script_with_its_keys_and_arguments_in_order(self):
+        session = redis_session(eval=AsyncMock(return_value=1))
+        assert run(session._store_unless("key", "value", 90, "mark")) is True
+        session._client.eval.assert_called_once_with(
+            STORE_UNLESS_SCRIPT, 2, "key", "mark", "value", 90
+        )
+
+    def test_says_when_it_didnt_store(self):
+        session = redis_session(eval=AsyncMock(return_value=0))
+        assert run(session._store_unless("key", "value", 90, "mark")) is False
+
+    def test_an_outage_is_raised(self):
+        session = redis_session(
+            eval=AsyncMock(side_effect=RedisTimeoutError())
+        )
+        with pytest.raises(SessionUnavailableError):
+            run(session._store_unless("key", "value", 90, "mark"))
+
+
+class TestOnRedis:
+    """The session's scripts and transactions, run by a Redis stand-in that
+    runs Lua (fakeredis), rather than checked against a mock."""
+
+    @staticmethod
+    def session():
+        import fakeredis
+
+        session = RedisSession("redis://example.test:6379")
+        session._client = fakeredis.FakeAsyncRedis(decode_responses=True)
+        return session
+
+    def test_store_unless_stores_with_the_ttl_given(self):
+        async def go():
+            session = self.session()
+            assert await session._store_unless("k", "v", 90, "mark")
+            assert await session.client.get("k") == "v"
+            assert 0 < await session.client.ttl("k") <= 90
+
+        run(go())
+
+    def test_store_unless_stores_nothing_once_marked(self):
+        async def go():
+            session = self.session()
+            assert await session._pop("k", "mark") is None
+            assert not await session._store_unless("k", "v", 90, "mark")
+            assert await session.client.get("k") is None
+            # The mark stays, for the rest of a proposal's life.
+            assert (
+                0 < await session.client.ttl("mark") <= WIKI_EDIT_TTL_SECONDS
+            )
+
+        run(go())
+
+    def test_pop_takes_the_value_once(self):
+        async def go():
+            session = self.session()
+            await session._store("k", "v", 90)
+            assert await session._pop("k") == "v"
+            assert await session._pop("k") is None
+
+        run(go())
+
+
+class TestRedisPop:
+    def test_gets_and_deletes_in_one_transaction(self):
+        """So two callers can't both get a proposed wiki edit."""
+        pipe = MagicMock(
+            execute=AsyncMock(return_value=['{"path": "eng"}', 1])
+        )
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key")) == '{"path": "eng"}'
+        session._client.pipeline.assert_called_once_with(transaction=True)
+        pipe.get.assert_called_once_with("key")
+        pipe.delete.assert_called_once_with("key")
+        pipe.set.assert_not_called()
+
+    def test_marks_in_the_same_transaction(self):
+        """So a save still running can't put back a discarded proposal."""
+        pipe = MagicMock(
+            execute=AsyncMock(return_value=['{"path": "eng"}', 1, True])
+        )
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key", "mark")) == '{"path": "eng"}'
+        pipe.set.assert_called_once_with("mark", "1", ex=WIKI_EDIT_TTL_SECONDS)
+
+    def test_a_missing_key_is_none(self):
+        pipe = MagicMock(execute=AsyncMock(return_value=[None, 0]))
+        pipeline = MagicMock()
+        pipeline.__aenter__.return_value = pipe
+        session = redis_session(pipeline=MagicMock(return_value=pipeline))
+        assert run(session._pop("key")) is None
