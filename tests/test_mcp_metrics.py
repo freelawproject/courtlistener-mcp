@@ -157,7 +157,8 @@ class TestOutcomeFor:
             exc = ToolError("wrapped")
             exc.__cause__ = api_error(status)
             seen.add(error_outcome(exc))
-        assert seen | {"ok"} == set(OUTCOMES)
+        # The scope middleware records missing_scopes itself.
+        assert seen | {"ok", "missing_scopes"} == set(OUTCOMES)
 
 
 class TestToolCallCounter:

@@ -30,7 +30,11 @@ from courtlistener_mcp.lib.wiki_edits import (
 from courtlistener_mcp.session import InMemorySession, set_session
 from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS, settings
 from courtlistener_mcp.tokens import TokenKind
-from courtlistener_mcp.tools import wiki_confirm_edit, wiki_propose_edit
+from courtlistener_mcp.tools import (
+    MCP_TOOLS,
+    wiki_confirm_edit,
+    wiki_propose_edit,
+)
 from courtlistener_mcp.tools.wiki_confirm_edit import WikiConfirmEditTool
 from courtlistener_mcp.tools.wiki_discard_edit import WikiDiscardEditTool
 from courtlistener_mcp.tools.wiki_propose_edit import WikiProposeEditTool
@@ -1607,15 +1611,17 @@ def test_a_path_that_isnt_unicode_is_refused():
         page_path("eng/\ud800", "wiki_propose_edit")
 
 
-def test_the_write_tools_are_the_ones_that_say_so():
-    from courtlistener_mcp.server.middleware import WIKI_WRITE_TOOL_NAMES
-
+def test_the_write_tools_require_the_wiki_edit_scopes():
     assert {
+        name
+        for name, tool in MCP_TOOLS.items()
+        if tool.required_scopes == {"openid", "wiki", "email"}
+    } == {
         "wiki_propose_edit",
         "wiki_propose_new_page",
         "wiki_confirm_edit",
         "wiki_discard_edit",
-    } == WIKI_WRITE_TOOL_NAMES
+    }
 
 
 def test_the_views_tools_are_kept_from_chatgpts_model():

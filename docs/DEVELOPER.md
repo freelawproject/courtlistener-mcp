@@ -37,7 +37,7 @@ courtlistener_mcp/
     wiki_edits.py    proposed wiki changes: edits, previews, the review proposal
   tools/             the MCP tools, one module per tool
     __init__.py      the registry (MCP_TOOLS)
-    base.py          MCPTool and WikiTool
+    base.py          MCPTool, the tools' base class
     <tool_name>.py   e.g. search_document.py
   auth/              proxy.py (OAuth proxy, auth gate), refresh.py (duplicate refreshes), verifiers.py, store.py
   server/            main.py, app.py (ASGI), middleware.py, prompts.py
@@ -62,7 +62,7 @@ courtlistener_mcp/
 
 ## Adding a Tool
 
-1. Write `tools/<tool_name>.py` with a class that extends `MCPTool` (or `WikiTool` for a wiki tool). Put any logic it needs in `lib/`.
+1. Write `tools/<tool_name>.py` with a class that extends `MCPTool`. Put any logic it needs in `lib/`. If the tool needs OAuth scopes, list them in `required_scopes`: sign-ins without them don't see the tool and can't call it.
 2. Register it in `tools/__init__.py`.
 3. Add tests under `tests/`.
 4. Regenerate the docs (see [Generating Documentation](#generating-documentation)).

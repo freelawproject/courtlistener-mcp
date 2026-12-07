@@ -10,11 +10,8 @@ from courtlistener_mcp.exceptions import (
     WikiAPIError,
 )
 from courtlistener_mcp.lib import wiki as wiki_tool
-from courtlistener_mcp.lib.wiki import MISSING_WIKI_SCOPES_MESSAGE
-from courtlistener_mcp.server.middleware import WIKI_TOOL_NAMES
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
-from courtlistener_mcp.tools import MCP_TOOLS
 from courtlistener_mcp.tools.wiki_list_pages import WikiListPagesTool
 from courtlistener_mcp.tools.wiki_read_page import WikiReadPageTool
 from courtlistener_mcp.tools.wiki_search import WikiSearchTool
@@ -61,19 +58,6 @@ def patch_wiki_get(monkeypatch, tool, answer):
     mock = AsyncMock(return_value=answer)
     monkeypatch.setattr(sys.modules[type(tool).__module__], "wiki_get", mock)
     return mock
-
-
-def test_the_middleware_guards_every_wiki_tool():
-    assert {
-        "wiki_list_pages",
-        "wiki_search",
-        "wiki_read_page",
-        "wiki_propose_new_page",
-        "wiki_propose_edit",
-        "wiki_confirm_edit",
-        "wiki_discard_edit",
-    } == WIKI_TOOL_NAMES
-    assert set(MCP_TOOLS) >= WIKI_TOOL_NAMES
 
 
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)
@@ -205,19 +189,14 @@ async def test_read_page_rejects_what_is_not_a_page(
         ["openid", "api", "wiki", "email"],
     ],
 )
-async def test_a_sign_in_without_the_wiki_scopes_is_told_to_reconnect(
+async def test_a_sign_in_without_the_wiki_scopes_still_reads(
     monkeypatch, sign_in, tool, arguments, call, answer, scopes
 ):
+    """The wiki reads such a token as the public."""
     sign_in(access_token(scopes=scopes))
     wiki_get = patch_wiki_get(monkeypatch, tool, answer)
-    assert await tool.call(arguments) == {"error": MISSING_WIKI_SCOPES_MESSAGE}
-    wiki_get.assert_not_awaited()
-
-
-def test_the_reconnect_message_just_says_to_reconnect():
-    assert "disconnect and reconnect" in MISSING_WIKI_SCOPES_MESSAGE
-    for scope in ("`wiki`", "`profile`", "`email`"):
-        assert scope not in MISSING_WIKI_SCOPES_MESSAGE
+    await tool.call(arguments)
+    wiki_get.assert_awaited_once()
 
 
 @pytest.mark.parametrize("tool, arguments, call, answer", CALLS)

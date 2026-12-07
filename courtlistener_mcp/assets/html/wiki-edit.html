@@ -182,6 +182,10 @@
     // also ends with RETRY_HINT, it's kept, and another try will find out.
     // MAYBE_SAVED_MESSAGE in lib/wiki_edits.py.
     const MAYBE_SAVED_MESSAGE = "This change may already have been saved";
+    // Starts a save's error when the sign-in lacks the scopes saving needs,
+    // refused before the proposal was taken; RECONNECT_MESSAGE in
+    // server/middleware.py.
+    const RECONNECT_MESSAGE = "Please disconnect and reconnect the CourtListener connector";
     // Ends a save's error when it failed for good and nothing was saved;
     // PROPOSE_AGAIN in lib/wiki_edits.py.
     const PROPOSE_AGAIN = "Ask for it to be proposed again.";
@@ -551,9 +555,9 @@
         return;
       }
       const text = resultText(result);
-      if (data && !result.isError) {
-        // Refused before the proposal was taken (the sign-in needs
-        // renewing, say), so it can be saved once that's put right.
+      if (text.startsWith(RECONNECT_MESSAGE)) {
+        // Refused before the proposal was taken, so it can be saved once
+        // the sign-in is put right.
         setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
         setButtons(true);
         return;
@@ -678,7 +682,7 @@
         show(p);
         return;
       }
-      // An error, or a message such as "reconnect to use the wiki".
+      // An error, such as a refusal to propose.
       $("waiting").textContent =
         resultText(result) || "The change couldn't be proposed.";
     };

@@ -21,11 +21,11 @@ from courtlistener_mcp.lib.wiki_edits import (
     stored_content,
     without_nulls,
 )
-from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
-from courtlistener_mcp.tools.base import WikiTool, dump_result
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES, WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.tools.base import MCPTool, dump_result
 
 
-class WikiProposeNewPageTool(WikiTool):
+class WikiProposeNewPageTool(MCPTool):
     """Propose a new Free Law Project wiki page in a directory you can
     edit. The user reviews it and creates it; nothing is saved by this
     tool.
@@ -53,7 +53,7 @@ class WikiProposeNewPageTool(WikiTool):
         open_world_hint=False,
     )
     meta: dict | None = WIKI_EDIT_VIEW.tool_meta()
-    writes = True
+    required_scopes = WIKI_EDIT_SCOPES
 
     def get_input_schema(self) -> dict:
         return {
@@ -83,7 +83,7 @@ class WikiProposeNewPageTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> ToolResult:
+    async def call(self, arguments: dict) -> ToolResult:
         wiki_oauth_token()
         arguments = without_nulls(arguments)
         if not arguments["directory"].strip().strip("/"):

@@ -6,10 +6,10 @@ from courtlistener_mcp.lib.wiki import (
     wiki_get,
     wiki_page_params,
 )
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.tools.base import MCPTool
 
 
-class WikiSearchTool(WikiTool):
+class WikiSearchTool(MCPTool):
     """Search the Free Law Project wiki pages you can read.
 
     Full-text search over page titles and content. The query supports
@@ -41,7 +41,7 @@ class WikiSearchTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict:
         data = await wiki_get(
             "search/", q=arguments["q"], **wiki_page_params(arguments)
         )

@@ -1,5 +1,4 @@
-"""The tools' base classes: ``MCPTool``, which every tool extends, and
-``WikiTool`` for the wiki tools."""
+"""``MCPTool``, the base class every tool extends."""
 
 from __future__ import annotations
 
@@ -35,10 +34,6 @@ from courtlistener_mcp.exceptions import (
 )
 from courtlistener_mcp.lib.opinions import resolve_cluster_opinions
 from courtlistener_mcp.lib.user_agent import mcp_user_agent
-from courtlistener_mcp.lib.wiki import (
-    MISSING_WIKI_SCOPES_MESSAGE,
-    missing_wiki_scopes,
-)
 from courtlistener_mcp.metrics import error_outcome, record_tool_call
 from courtlistener_mcp.session import get_session, json_default
 from courtlistener_mcp.tokens import TokenKind
@@ -131,6 +126,8 @@ class MCPTool(Tool):
     # with the arguments and the API's `detail`; returned as `error`.
     client_error_messages: ClassVar[dict[int, str]] = {}
     suggest_usage_on_rate_limit: ClassVar[bool] = True
+    required_scopes: ClassVar[frozenset[str]] = frozenset()
+    """OAuth scopes a sign-in needs to see and call the tool."""
 
     def model_post_init(self, context: Any, /) -> None:
         super().model_post_init(context)
@@ -414,23 +411,3 @@ class MCPTool(Tool):
         return ToolError(
             f"CourtListener API error: {exc}", log_level=logging.WARNING
         )
-
-
-class WikiTool(MCPTool):
-    """A tool that reads the Free Law Project wiki as the current user.
-
-    A sign-in without ``WIKI_SCOPES`` gets a message asking the user to
-    reconnect, and the wiki is not called."""
-
-    writes: ClassVar[bool] = False
-    """Whether the tool writes to the wiki as the user, which needs an
-    OAuth sign-in: API token and stdio sessions can only read the wiki,
-    and aren't shown the tools that write."""
-
-    async def call(self, arguments: dict) -> dict | ToolResult:
-        if missing_wiki_scopes():
-            return {"error": MISSING_WIKI_SCOPES_MESSAGE}
-        return await self.call_wiki(arguments)
-
-    async def call_wiki(self, arguments: dict) -> dict | ToolResult:
-        raise NotImplementedError("call_wiki must be implemented by subclass")

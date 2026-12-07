@@ -19,6 +19,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     PROPOSE_AGAIN,
     RETRY_HINT,
 )
+from courtlistener_mcp.server.middleware import RECONNECT_MESSAGE
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -290,13 +291,13 @@ class TestSave:
         assert "may have gone through" in view.model()[-1]
 
     def test_a_refusal_before_the_take_keeps_save(self, view):
-        reconnect = text('{"error": "Please disconnect and reconnect."}')
-        view.show(answers={"wiki_confirm_edit": [reconnect, SAVED]})
+        refusal = f"{RECONNECT_MESSAGE} to use `wiki_confirm_edit`."
+        view.show(answers={"wiki_confirm_edit": [error(refusal), GONE]})
         view.click("save")
-        assert view.status() == "Please disconnect and reconnect."
+        assert view.status() == refusal
         assert view.enabled("save")
         view.click("save")
-        assert view.status() == "Saved as revision 4."
+        assert "may have gone through" not in view.status()
 
     def test_an_unknown_error_keeps_save_but_hedges_after(self, view):
         view.show(answers={"wiki_confirm_edit": [error("Unknown tool"), GONE]})
