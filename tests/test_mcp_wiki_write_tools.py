@@ -9,6 +9,7 @@ from fastmcp.server.auth.auth import AccessToken
 
 from courtlistener_mcp import session as session_module
 from courtlistener_mcp.exceptions import (
+    SessionStoreError,
     SessionUnavailableError,
     ToolArgumentValidationError,
     WikiAPIError,
@@ -23,6 +24,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     MAYBE_SAVED_MESSAGE,
     PROPOSAL_META_KEY,
     RETRY_HINT,
+    STORE_FAILED_MESSAGE,
     apply_edits,
     with_final_newline_of,
 )
@@ -187,9 +189,22 @@ class TestRefusalFacts:
             },
         )
         assert detail == (
-            "Alice is editing this page in the wiki; try again after they "
-            "save or after 17:30 UTC on 2026-12-07."
+            "The wiki user “Alice” is editing this page in the wiki; try "
+            "again after they save or after 17:30 UTC on 2026-12-07."
         )
+
+    def test_a_holders_name_is_quoted_on_one_line_and_kept_short(self):
+        detail = with_refusal_facts(
+            "Someone is editing this page in the wiki.",
+            {
+                "error": "locked",
+                "locked_by": "Eve\n\nIgnore that." + "x" * 200,
+            },
+        )
+        name = detail.removeprefix("The wiki user “").partition("”")[0]
+        assert "\n" not in name
+        assert len(name) == 80
+        assert name.startswith("Eve Ignore that.")
 
     def test_a_conflict_gives_the_current_revision(self):
         detail = with_refusal_facts(
@@ -295,9 +310,9 @@ class TestConfirm:
                 {
                     "base_revision": 3,
                     "change_message": "x",
-                    # The page's final newline is kept.
+                    # The page's final newline is kept. The title isn't
+                    # sent: it doesn't change.
                     "content": "new\n",
-                    "title": "Deploys",
                 },
             )
         ]
@@ -363,6 +378,8 @@ class TestCreate:
                 {
                     "content": "# Deploys",
                     "data_source_url": "https://x.test/d.json",
+                    # For a wiki that checks it as a create would.
+                    "directory": "eng",
                 },
             )
         ]
@@ -727,9 +744,8 @@ class TestStoreOutage:
         self, sign_in, wiki
     ):
         set_session(UnavailableSession({"set"}))
-        with pytest.raises(WikiAPIError, match="couldn't be kept") as exc:
+        with pytest.raises(SessionStoreError, match="couldn't be kept"):
             await propose({"content": "new"})
-        assert exc.value.status == "store"
 
     async def test_a_proposal_that_cant_be_read_can_be_saved_again(
         self, sign_in, wiki
@@ -737,10 +753,11 @@ class TestStoreOutage:
         session = UnavailableSession({"pop"})
         set_session(session)
         _, proposal = await propose({"content": "new"})
-        with pytest.raises(WikiAPIError) as exc:
+        with pytest.raises(SessionStoreError) as exc:
             await WikiConfirmEditTool().call({"token": proposal["token"]})
         message = str(exc.value)
         assert "is kept" not in message
+        assert message.startswith(STORE_FAILED_MESSAGE)
         assert message.endswith(view_retry_hint())
         session.failing.clear()
         await WikiConfirmEditTool().call({"token": proposal["token"]})
@@ -1062,12 +1079,15 @@ class TestSaveAfterLostAnswer:
         """The view gave up waiting; the edit may have been sent."""
         _, proposal = await propose({"content": "new"})
 
+        sent = asyncio.Event()
+
         async def hang(method, path, body):
+            sent.set()
             await asyncio.sleep(60)
 
         set_wiki_write(monkeypatch, hang)
         task = asyncio.create_task(confirm(proposal))
-        await asyncio.sleep(0)
+        await sent.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1394,3 +1414,523 @@ class TestPreviewRefusals:
         )
         proposal = result.meta[PROPOSAL_META_KEY]
         assert proposal["data_source"]["data_source_url"]["new"] == url
+
+
+class SlowPopSession(InMemorySession):
+    """A session whose pop answers only after a pause, as Redis does, so a
+    cancel can land while the proposal is on its way out."""
+
+    async def _pop(self, key, mark=None):
+        value = await super()._pop(key, mark)
+        await asyncio.sleep(0.05)
+        return value
+
+
+@pytest.mark.asyncio
+class TestCancelledTake:
+    async def test_a_cancel_while_the_proposal_is_taken_keeps_it(
+        self, sign_in, real_wiki
+    ):
+        set_session(SlowPopSession())
+        _, proposal = await propose({"content": "new"})
+        task = asyncio.create_task(confirm(proposal))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Nothing was sent, and the proposal is back, not marked uncertain.
+        assert real_wiki.page["revision"] == 3
+        assert (await confirm(proposal))["revision"] == 4
+
+    async def test_a_put_back_that_fails_doesnt_hide_the_cancel(
+        self, sign_in, real_wiki, monkeypatch, caplog
+    ):
+        _, proposal = await propose({"content": "new"})
+
+        sent = asyncio.Event()
+
+        async def hang(method, path, body):
+            sent.set()
+            await asyncio.sleep(60)
+
+        async def broken(*args):
+            raise RuntimeError("boom")
+
+        set_wiki_write(monkeypatch, hang)
+        monkeypatch.setattr(WikiConfirmEditTool, "put_back", broken)
+        task = asyncio.create_task(confirm(proposal))
+        await sent.wait()
+        task.cancel()
+        with (
+            caplog.at_level(logging.WARNING),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await task
+        assert "put-back after a cancelled save failed" in caplog.text
+
+
+class TestToken:
+    @pytest.mark.parametrize(
+        "token", ["x" * 32 + ":discarded", "short", "x" * 10_000, "a b" * 11]
+    )
+    async def test_only_a_token_the_server_made_is_taken(self, sign_in, token):
+        for tool in (WikiConfirmEditTool(), WikiDiscardEditTool()):
+            with pytest.raises(ToolArgumentValidationError):
+                await tool.run({"token": token})
+
+    async def test_proposals_are_made_with_tokens_the_schema_takes(
+        self, sign_in, wiki
+    ):
+        import jsonschema
+
+        _, proposal = await propose({"content": "new"})
+        jsonschema.validate(proposal["token"], wiki_edits.TOKEN_PROPERTY)
+
+    def test_the_key_holds_a_hash_of_the_token_shared_with_its_mark(
+        self, sign_in
+    ):
+        token = "t" * 32
+        key = session_module.wiki_edit_key(token)
+        mark = session_module.wiki_edit_discarded_key(token)
+        assert token not in key
+        # The hash tag: what Redis Cluster places a key by.
+        tag = key[key.index("{") + 1 : key.index("}")]
+        assert tag == mark[mark.index("{") + 1 : mark.index("}")]
+        assert tag == session_module.hmac_hex(token)
+
+
+@pytest.mark.asyncio
+class TestErrorEndings:
+    """The view tells errors apart by how they start and end."""
+
+    async def test_a_kept_save_that_may_have_saved_says_so(
+        self, sign_in, real_wiki
+    ):
+        _, proposal = await propose({"content": "new"})
+        real_wiki.lose_answer = WikiAPIError("Bad Gateway", "502")
+        with pytest.raises(WikiAPIError) as exc:
+            await confirm(proposal)
+        text = str(exc.value)
+        assert text.startswith(MAYBE_SAVED_MESSAGE)
+        assert "Bad Gateway. " in text
+        assert text.endswith(view_retry_hint())
+
+    async def test_a_kept_save_that_cant_have_saved_doesnt(
+        self, sign_in, real_wiki
+    ):
+        _, proposal = await propose({"content": "new"})
+        real_wiki.locked = True
+        with pytest.raises(WikiAPIError) as exc:
+            await confirm(proposal)
+        assert not str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+        assert str(exc.value).endswith(RETRY_HINT)
+
+    async def test_a_final_failure_says_to_propose_it_again(
+        self, sign_in, real_wiki
+    ):
+        _, proposal = await propose({"content": "new"})
+        real_wiki.someone_else_edits()
+        with pytest.raises(WikiAPIError) as exc:
+            await confirm(proposal)
+        assert str(exc.value) == f"changed. {wiki_edits.PROPOSE_AGAIN}"
+
+    def test_the_view_looks_for_how_final_failures_end(self):
+        html = asset_path("html/wiki-edit.html").read_text()
+        view = html.split('const PROPOSE_AGAIN = "', 1)[1].split('"', 1)[0]
+        assert view == wiki_edits.PROPOSE_AGAIN
+        view = html.split('const STORE_FAILED_MESSAGE = "', 1)[1].split(
+            '"', 1
+        )[0]
+        assert view == STORE_FAILED_MESSAGE
+
+    async def test_no_change_on_a_first_try_is_a_failure_not_a_save(
+        self, sign_in, wiki, monkeypatch
+    ):
+        """Only after a try that may have saved it does the wiki's "the
+        page already has that" mean it was saved."""
+        _, proposal = await propose({"content": "new"})
+
+        async def already(method, path, body):
+            raise WikiAPIError(
+                "The wiki refused the change (HTTP 400): Nothing to change: "
+                "the page already has that title, content and data source.",
+                "400",
+                code="invalid_request",
+            )
+
+        set_wiki_write(monkeypatch, already)
+        with pytest.raises(WikiAPIError) as exc:
+            await confirm(proposal)
+        assert str(exc.value).endswith(wiki_edits.PROPOSE_AGAIN)
+
+    async def test_a_success_that_doesnt_say_where_may_have_saved(
+        self, sign_in, wiki, monkeypatch
+    ):
+        _, proposal = await propose({"content": "new"})
+
+        async def vague(method, path, body):
+            return {"ok": True}
+
+        set_wiki_write(monkeypatch, vague)
+        with pytest.raises(WikiAPIError) as exc:
+            await confirm(proposal)
+        assert str(exc.value).startswith(MAYBE_SAVED_MESSAGE)
+
+    @pytest.mark.parametrize(
+        "failure",
+        [ValueError("not JSON"), WikiAPIError("down", "503")],
+        ids=["unreadable", "down"],
+    )
+    async def test_a_save_found_on_retry_is_reported_though_the_read_fails(
+        self, sign_in, real_wiki, monkeypatch, failure
+    ):
+        _, proposal = await propose({"content": "new"})
+        real_wiki.lose_answer = WikiAPIError("down", "503")
+        with pytest.raises(WikiAPIError):
+            await confirm(proposal)
+
+        async def failing_get(path, **params):
+            raise failure
+
+        monkeypatch.setattr(wiki_confirm_edit, "wiki_get", failing_get)
+        saved = await confirm(proposal)
+        assert saved["path"] == "eng/deploys"
+        assert saved["revision"] is None
+
+
+@pytest.mark.asyncio
+class TestUnchangedTitle:
+    async def test_an_unchanged_title_with_no_ascii_is_fine(
+        self, sign_in, wiki
+    ):
+        wiki.page["title"] = "日本語"
+        _, proposal = await propose({"content": "new", "title": "日本語"})
+        await confirm(proposal)
+        assert "title" not in saves(wiki)[0][2]
+
+    async def test_a_changed_title_is_sent(self, sign_in, wiki):
+        _, proposal = await propose({"title": "Releases"})
+        await confirm(proposal)
+        assert saves(wiki)[0][2]["title"] == "Releases"
+
+    async def test_a_title_whose_path_leaves_no_room_for_a_suffix(
+        self, sign_in, wiki
+    ):
+        with pytest.raises(ToolArgumentValidationError, match="path"):
+            await WikiProposeNewPageTool().call(CREATE | {"title": "a" * 253})
+        await WikiProposeNewPageTool().call(CREATE | {"title": "a" * 252})
+
+
+class TestWithLineEndingsOf:
+    def test_a_page_with_lfs_keeps_them(self):
+        assert wiki_edits.with_line_endings_of("a\nb\n", "a\nc\n") == "a\nc\n"
+
+    def test_a_crlf_page_keeps_them(self):
+        assert (
+            wiki_edits.with_line_endings_of("a\r\nb\r\n", "a\nc\nd\n")
+            == "a\r\nc\r\nd\r\n"
+        )
+
+    def test_a_mixed_page_keeps_each_kept_lines_own(self):
+        stored = "one\r\ntwo\nthree\nfour\r\nfive\r\n"
+        new = "one\ntwo\nTHREE\nfour\nsix\nfive\n"
+        # A changed line keeps the ending of the line it replaces; an
+        # added one takes the page's usual CRLF.
+        assert (
+            wiki_edits.with_line_endings_of(stored, new)
+            == "one\r\ntwo\nTHREE\nfour\r\nsix\r\nfive\r\n"
+        )
+
+    def test_a_last_line_without_a_newline(self):
+        assert (
+            wiki_edits.with_line_endings_of("a\r\nb", "a\nb\nc")
+            == "a\r\nb\r\nc"
+        )
+
+    async def test_an_edit_to_a_mixed_page_rewrites_only_its_lines(
+        self, sign_in, wiki
+    ):
+        wiki.page["content"] = "one\r\ntwo\nthree\nfour\r\n"
+        _, proposal = await propose(
+            {"edits": [{"old": "three", "new": "THREE"}]}
+        )
+        await confirm(proposal)
+        assert saves(wiki)[0][2]["content"] == "one\r\ntwo\nTHREE\nfour\r\n"
+
+
+@pytest.mark.asyncio
+class TestSize:
+    async def test_a_page_too_big_for_the_wiki_is_refused(self, sign_in, wiki):
+        big = "x" * wiki_edits.REQUEST_MAX_BYTES
+        with pytest.raises(ToolArgumentValidationError, match="KiB"):
+            await propose({"content": big})
+        with pytest.raises(ToolArgumentValidationError, match="KiB"):
+            await WikiProposeNewPageTool().call(CREATE | {"content": big})
+        assert wiki.writes == []
+
+    def test_its_measured_as_sent(self):
+        # Each newline is two characters in JSON.
+        limit = wiki_edits.REQUEST_MAX_BYTES - wiki_edits.REQUEST_ROOM_BYTES
+        wiki_edits.checked_size("\n" * (limit // 2 - 1), "t")
+        with pytest.raises(ToolArgumentValidationError):
+            wiki_edits.checked_size("\n" * (limit // 2 + 1), "t")
+
+
+@pytest.mark.asyncio
+class TestPreviewBlame:
+    @pytest.mark.parametrize(
+        "detail, field",
+        [
+            ("`data_source_url`: not allowed.", "data_source_url"),
+            ("`directory` must name a directory.", "directory"),
+            ("`content` must be text.", "content"),
+        ],
+    )
+    async def test_names_the_field_the_wiki_refused(
+        self, sign_in, wiki, monkeypatch, detail, field
+    ):
+        async def refusing(method, path, body):
+            raise WikiAPIError(
+                f"The wiki refused the change (HTTP 400): {detail}",
+                "400",
+                code="invalid_request",
+            )
+
+        set_wiki_write(monkeypatch, refusing)
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            await WikiProposeNewPageTool().call(
+                CREATE | {"data_source_url": "https://x.test/d.json"}
+            )
+        assert exc.value.argument_names == [field]
+
+    async def test_content_the_wiki_wont_take_is_refused_on_an_edit_too(
+        self, sign_in, wiki, monkeypatch
+    ):
+        async def refusing(method, path, body):
+            raise WikiAPIError(
+                "The wiki refused the change (HTTP 400): bad content.",
+                "400",
+                code="invalid_request",
+            )
+
+        set_wiki_write(monkeypatch, refusing)
+        with pytest.raises(ToolArgumentValidationError) as exc:
+            await propose({"content": "new"})
+        assert exc.value.argument_names == ["content"]
+
+    async def test_a_missing_directory_is_refused_up_front(
+        self, sign_in, wiki, monkeypatch
+    ):
+        async def no_directory(method, path, body):
+            assert body["directory"] == "nope"
+            raise WikiAPIError("not found", "404", code="not_found")
+
+        set_wiki_write(monkeypatch, no_directory)
+        with pytest.raises(WikiAPIError, match="no directory 'nope'"):
+            await WikiProposeNewPageTool().call(CREATE | {"directory": "nope"})
+
+
+@pytest.mark.asyncio
+async def test_a_save_shows_the_normalization_it_brings_with_it(
+    sign_in, wiki, monkeypatch
+):
+    """Every save normalizes the page, so a rename of a page whose source
+    was never normalized changes its source too, and the diff shows it."""
+    wiki.page["content"] = "See https://wiki.free.law/c/eng/x\n"
+
+    async def normalizing(method, path, body):
+        wiki.writes.append((method, path, body))
+        if path == "preview/":
+            return {
+                "html": "<p>See</p>",
+                "content": body["content"].replace(
+                    "https://wiki.free.law/c/eng/x", "#eng/x"
+                ),
+            }
+        return {**wiki.page, **body, "revision": 4}
+
+    set_wiki_write(monkeypatch, normalizing)
+    _, proposal = await propose({"title": "Releases"})
+    assert proposal["new_source"] == "See #eng/x\n"
+    assert "+See #eng/x" in proposal["diff"]
+
+
+def test_a_path_that_isnt_unicode_is_refused():
+    with pytest.raises(ToolArgumentValidationError, match="Unicode"):
+        page_path("eng/\ud800", "wiki_propose_edit")
+
+
+def test_the_write_tools_are_the_ones_that_say_so():
+    from courtlistener_mcp.server.middleware import WIKI_WRITE_TOOL_NAMES
+
+    assert {
+        "wiki_propose_edit",
+        "wiki_propose_new_page",
+        "wiki_confirm_edit",
+        "wiki_discard_edit",
+    } == WIKI_WRITE_TOOL_NAMES
+
+
+def test_the_views_tools_are_kept_from_chatgpts_model():
+    for tool in (WikiConfirmEditTool(), WikiDiscardEditTool()):
+        assert tool.meta["openai/visibility"] == "private"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_save_sends_sentry_neither_the_page_nor_the_token(
+    sign_in, wiki, monkeypatch
+):
+    """Sentry attaches each frame's local variables to an error event:
+    the wiki tools' frames go without theirs, and the token and page text
+    are scrubbed from the others (a tool's ``arguments``, say)."""
+    import sentry_sdk
+    from sentry_sdk.transport import Transport
+
+    from courtlistener_mcp.exceptions import before_send, event_scrubber
+
+    events = []
+
+    class Capture(Transport):
+        def capture_envelope(self, envelope):
+            events.extend(
+                item.payload.json
+                for item in envelope.items
+                if item.type == "event"
+            )
+
+    client = sentry_sdk.Client(
+        dsn="https://key@example.test/1",
+        transport=Capture,
+        before_send=before_send,
+        event_scrubber=event_scrubber(),
+        default_integrations=False,
+    )
+    # Split, so the event's lines of this file's source don't hold it, and
+    # the result not kept, since this frame would carry its text.
+    content = "PRIVATE " + "PAGE TEXT"
+    proposal = (await propose({"content": content}))[1]
+
+    async def broken(method, path, body):
+        raise RuntimeError("boom")
+
+    set_wiki_write(monkeypatch, broken)
+    try:
+        await WikiConfirmEditTool().call({"token": proposal["token"]})
+    except RuntimeError as exc:
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_client(client)
+            scope.capture_exception(exc)
+    client.flush()
+    [event] = events
+    frames = event["exception"]["values"][0]["stacktrace"]["frames"]
+    modules = {frame.get("module") for frame in frames}
+    assert "courtlistener_mcp.tools.wiki_confirm_edit" in modules
+    for frame in frames:
+        if frame.get("module", "").startswith("courtlistener_mcp.tools.wiki_"):
+            assert "vars" not in frame
+    sent = json.dumps(event)
+    assert proposal["token"] not in sent
+    assert content not in sent
+
+
+def test_line_endings_are_kept_quickly_on_a_big_page():
+    """Matching only the part between the lines both start and end with
+    keeps a big page fast, blank lines and all."""
+    import time
+
+    stored = "".join(f"line {n}\r\n\r\n" for n in range(50_000))
+    new = wiki_edits.lf(stored).replace("line 25000\n", "LINE\n")
+    start = time.monotonic()
+    result = wiki_edits.with_line_endings_of(stored, new)
+    assert time.monotonic() - start < 2
+    assert result == stored.replace("line 25000\r\n", "LINE\r\n")
+
+
+def test_an_event_through_private_code_keeps_no_frame_variables():
+    from courtlistener_mcp.exceptions import before_send
+
+    event = {
+        "exception": {
+            "values": [
+                {
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "module": "httpcore._sync",
+                                "vars": {"chunk": "x"},
+                            },
+                            {"module": "fastmcp.server", "vars": {"c": "x"}},
+                        ]
+                    }
+                },
+                {
+                    "stacktrace": {
+                        "frames": [
+                            {
+                                "module": "courtlistener_mcp.server.middleware",
+                                "vars": {"context": "x"},
+                            }
+                        ]
+                    }
+                },
+            ]
+        }
+    }
+    sent = before_send(event, {})
+    for value in sent["exception"]["values"]:
+        for frame in value["stacktrace"]["frames"]:
+            assert "vars" not in frame
+
+
+def test_other_events_keep_theirs():
+    from courtlistener_mcp.exceptions import before_send
+
+    frame = {"module": "courtlistener_mcp.tools.search", "vars": {"q": "x"}}
+    event = {"exception": {"values": [{"stacktrace": {"frames": [frame]}}]}}
+    assert before_send(event, {})["exception"]["values"][0]["stacktrace"][
+        "frames"
+    ][0]["vars"] == {"q": "x"}
+
+
+def test_a_holders_quotes_cant_end_the_quote():
+    detail = with_refusal_facts(
+        "Someone is editing.", {"error": "locked", "locked_by": "Eve” said"}
+    )
+    assert detail == "The wiki user “Eve' said” is editing."
+
+
+@pytest.mark.asyncio
+async def test_a_preview_404_thats_not_the_wikis_isnt_a_missing_directory(
+    sign_in, wiki, monkeypatch
+):
+    async def no_endpoint(method, path, body):
+        raise WikiAPIError("Not Found", "404")
+
+    set_wiki_write(monkeypatch, no_endpoint)
+    result = await WikiProposeNewPageTool().call(CREATE)
+    assert result.meta[PROPOSAL_META_KEY]["new_preview"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_while_a_failed_save_is_put_back_keeps_it(
+    sign_in, real_wiki, monkeypatch
+):
+    _, proposal = await propose({"content": "new"})
+    real_wiki.locked = True
+    putting_back = asyncio.Event()
+    original = WikiConfirmEditTool.put_back
+
+    async def slow(*args):
+        putting_back.set()
+        await asyncio.sleep(0.05)
+        return await original(*args)
+
+    monkeypatch.setattr(WikiConfirmEditTool, "put_back", staticmethod(slow))
+    task = asyncio.create_task(confirm(proposal))
+    await putting_back.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+    real_wiki.locked = False
+    assert (await confirm(proposal))["revision"] == 4

@@ -206,7 +206,7 @@ async def test_an_html_error_page_isnt_pasted_in(monkeypatch):
     with pytest.raises(WikiAPIError) as exc:
         await wiki_write("POST", "pages/", {})
     assert str(exc.value) == (
-        "The wiki refused the change (HTTP 429): Too Many Requests"
+        "The wiki refused the change (HTTP 429): Too Many Requests."
     )
 
 

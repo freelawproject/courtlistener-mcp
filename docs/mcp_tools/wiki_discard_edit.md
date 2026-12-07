@@ -5,7 +5,7 @@
 **Discard Reviewed Wiki Change**
 
 - **Source:** `courtlistener_mcp/tools/wiki_discard_edit.py`
-- **Estimated definition size:** ~179 tokens (description ~44, input schema ~31; cl100k_base)
+- **Estimated definition size:** ~204 tokens (description ~44, input schema ~47; cl100k_base)
 - **Parameters:** 1 (1 required)
 - **Raw input schema:** [`wiki_discard_edit.inputs.json`](./wiki_discard_edit.inputs.json)
 
@@ -31,4 +31,4 @@ model.
 
 ### `token`
 
-string · **required**
+string · **required** · pattern: `"^[A-Za-z0-9_-]{32}$"`

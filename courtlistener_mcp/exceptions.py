@@ -5,6 +5,7 @@ import logging
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 from starlette.requests import ClientDisconnect
 
 
@@ -55,6 +56,22 @@ class SessionUnavailableError(Exception):
     can't be treated as a cache miss, such as a proposed wiki change."""
 
 
+class SessionStoreError(Exception):
+    """A tool couldn't do its work because the session store is down; its
+    message is for the user. ``MCPTool`` raises it as a
+    ``SessionStoreToolError``."""
+
+
+class SessionStoreToolError(ToolError):
+    """A tool's session store outage, reported apart from the upstream
+    services' errors: the server's own store, not CourtListener or the
+    wiki."""
+
+    def __init__(self, message: str, tool_name: str) -> None:
+        super().__init__(message)
+        self.tool_name = tool_name
+
+
 class UpstreamCourtListenerError(ToolError):
     """The upstream CL request failed: 5xx or transport error."""
 
@@ -78,14 +95,13 @@ class MissingDataError(Exception):
 
 class WikiAPIError(Exception):
     """A wiki request failed: the wiki's API answered with an error, or
-    the request didn't get an answer. The wiki edit tools also report an
-    outage of the server's own session store this way.
+    the request didn't get an answer.
 
     ``status`` is the HTTP status, or one of ``"unreachable"`` (nothing
     was sent), ``"connection"`` (the request failed partway, so a write
-    may have landed), ``"bad_response"`` (a success the server couldn't
-    read) and ``"store"`` (the session store). ``code`` is the wiki's own
-    error code, such as ``"locked"``, when it gave one.
+    may have landed) and ``"bad_response"`` (a success the server couldn't
+    read). ``code`` is the wiki's own error code, such as ``"locked"``,
+    when it gave one.
     """
 
     def __init__(
@@ -136,7 +152,11 @@ def before_send(event, hint):
     - ValidationErrors tagged by model, fields, and kind.
     - UnauthorizedToolErrors tagged by tool.
     - UpstreamCourtListenerErrors keyed by status, tagged by tool and status.
-    - WikiToolErrors likewise, apart from session store outages.
+    - WikiToolErrors likewise.
+    - SessionStoreToolErrors grouped as one issue, tagged by tool.
+    - The local variables of every frame dropped from an event that passed
+      through code handling private wiki content (see
+      ``drop_private_frame_variables``).
     - SessionDataNotFoundErrors tagged by tool and field.
     """
     # Message-only: always a duplicate of an exception event grouped below.
@@ -171,8 +191,7 @@ def before_send(event, hint):
                 "upstream_status": exc.status,
             }
         )
-    elif isinstance(exc, WikiToolError) and exc.status == "store":
-        # The server's own session store, not the wiki.
+    elif isinstance(exc, SessionStoreToolError):
         event["fingerprint"] = ["session-store"]
         event.setdefault("tags", {}).update({"tool": exc.tool_name})
     elif isinstance(exc, WikiToolError):
@@ -201,7 +220,64 @@ def before_send(event, hint):
                 "error_kind": ",".join(validation_error_kinds(exc)),
             }
         )
+    drop_private_frame_variables(event)
     return event
+
+
+# Modules whose frames hold private wiki page content, or a confirmation
+# token, in local variables of any name: their variables aren't sent. The
+# event scrubber (``SCRUBBED_KEYS``) catches the same values under known
+# names in other frames, such as a tool's ``arguments``.
+PRIVATE_FRAME_MODULES = (
+    # Also lib.wiki_edits.
+    "courtlistener_mcp.lib.wiki",
+    "courtlistener_mcp.tools.wiki_",
+    "courtlistener_mcp.session",
+    # Its frames hold the call's context, arguments and all.
+    "courtlistener_mcp.server.middleware",
+)
+
+# Keys the event scrubber blanks wherever they appear in an event, nested
+# ones included, on top of Sentry's defaults (which include ``token``):
+# wiki page content, edits, proposals and request bodies.
+SCRUBBED_KEYS = (
+    "content",
+    "edits",
+    "proposal",
+    "body",
+    "stored",
+    "old_source",
+    "new_source",
+    "html",
+    "diff",
+)
+
+
+def event_scrubber() -> EventScrubber:
+    """Sentry's scrubber, with ``SCRUBBED_KEYS`` added to its defaults and
+    run through nested values too, such as a frame's ``arguments`` dict."""
+    return EventScrubber(
+        denylist=[*DEFAULT_DENYLIST, *SCRUBBED_KEYS], recursive=True
+    )
+
+
+def drop_private_frame_variables(event: dict) -> None:
+    """Drop the local variables of *event*'s stack frames if any of them,
+    in any exception of its chain, is in ``PRIVATE_FRAME_MODULES``: then
+    the others may hold the same content too, inside objects the scrubber
+    can't see into (FastMCP's middleware context, an HTTP library's
+    request body), which Sentry sends as their ``repr``."""
+    frames = [
+        frame
+        for value in (event.get("exception") or {}).get("values") or []
+        for frame in (value.get("stacktrace") or {}).get("frames") or []
+    ]
+    if any(
+        (frame.get("module") or "").startswith(PRIVATE_FRAME_MODULES)
+        for frame in frames
+    ):
+        for frame in frames:
+            frame.pop("vars", None)
 
 
 # Tool arguments Sentry's MCP integration records on spans that may hold

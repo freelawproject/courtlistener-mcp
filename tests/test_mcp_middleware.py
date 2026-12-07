@@ -20,7 +20,7 @@ class TestWikiToolAccess:
     def as_session(self, monkeypatch):
         def as_session(token):
             monkeypatch.setattr(
-                "courtlistener_mcp.server.middleware.get_access_token",
+                "courtlistener_mcp.lib.wiki.get_access_token",
                 lambda: token,
             )
 
@@ -98,7 +98,7 @@ class TestWikiWriteTools:
             None if request.param == "stdio" else access_token(TokenKind.API)
         )
         monkeypatch.setattr(
-            "courtlistener_mcp.server.middleware.get_access_token",
+            "courtlistener_mcp.lib.wiki.get_access_token",
             lambda: token,
         )
 

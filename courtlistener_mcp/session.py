@@ -128,10 +128,15 @@ def user_key() -> str:
 def wiki_edit_key(token: str) -> str:
     """Where the current user's proposed wiki change *token* is kept. It's
     scoped to the OAuth client too, so a token that leaked from one app's
-    conversation can't be used from another app of the same user's."""
+    conversation can't be used from another app of the same user's. The
+    token is hashed, so it isn't in the key that monitoring records, and
+    the hash is the key's Redis hash tag, so the key and its discard mark
+    stay on one cluster node, where a script or transaction can use both."""
     access_token = get_access_token()
     client = access_token.client_id if access_token is not None else ""
-    return f"mcp:{user_key()}:wiki-edit:{hmac_hex(client)}:{token}"
+    return (
+        f"mcp:{user_key()}:wiki-edit:{hmac_hex(client)}:{{{hmac_hex(token)}}}"
+    )
 
 
 def wiki_edit_discarded_key(token: str) -> str:

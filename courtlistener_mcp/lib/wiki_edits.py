@@ -2,12 +2,15 @@
 applying edits to a page's source, rendering previews, and the proposal
 the review view is sent."""
 
+import difflib
+import json
 import re
 import secrets
 import time
 import unicodedata
 
 from courtlistener_mcp.exceptions import (
+    SessionStoreError,
     SessionUnavailableError,
     ToolArgumentValidationError,
     WikiAPIError,
@@ -21,10 +24,29 @@ from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 # the model, so the confirmation token stays out of the model's reach.
 PROPOSAL_META_KEY = "courtlistener/wikiEditProposal"
 
+# A confirmation token: ``secrets.token_urlsafe(TOKEN_BYTES)``.
+TOKEN_BYTES = 24
+TOKEN_PROPERTY = {"type": "string", "pattern": "^[A-Za-z0-9_-]{32}$"}
+
 # Ends the error a save gets when the wiki may take it on a second try:
 # the proposal is kept, and the review view, which looks for this text,
 # lets the user click Save again.
 RETRY_HINT = "The change is kept, so you can try saving again."
+
+# Ends the error a save gets when it failed for good and nothing was
+# saved. The review view looks for this text: an error that ends neither
+# so nor with RETRY_HINT, and starts with none of the messages below, came
+# before the proposal was taken (a sign-in to renew, say), so Save stays.
+PROPOSE_AGAIN = "Ask for it to be proposed again."
+
+# Starts the error a save gets when the session store failed as the
+# proposal was taken out: nothing reached the wiki, but the proposal may
+# be gone. The review view looks for this text, so it doesn't later
+# report a gone proposal as perhaps saved.
+STORE_FAILED_MESSAGE = (
+    "The server couldn't read the change from its session store, so "
+    "nothing was sent to the wiki"
+)
 
 # Starts the error a save gets when its proposal is gone: it expired, or
 # was saved or discarded already. The review view looks for this text, so
@@ -41,13 +63,21 @@ MAYBE_SAVED_MESSAGE = "This change may already have been saved"
 TITLE_MAX_LENGTH = 255
 CHANGE_MESSAGE_MAX_LENGTH = 500
 DATA_SOURCE_URL_MAX_LENGTH = 500
-# The longest slug the wiki can store.
-SLUG_MAX_LENGTH = 255
+# The longest slug the wiki can store, less room for the `-2` it adds
+# when the directory already has the slug. (wiki#204 makes the wiki cut a
+# slug down to fit instead, after which only an empty slug fails.)
+SLUG_MAX_LENGTH = 255 - len("-99")
 
-# How the wiki's detail starts when it refuses an edit the page already
-# has, a check it makes before any other, a lock or a stale revision
-# included.
-NOTHING_TO_CHANGE = "Nothing to change"
+# The largest request body the wiki reads: Django's default
+# DATA_UPLOAD_MAX_MEMORY_SIZE, which it doesn't change. A bigger one gets
+# an HTML 400. Room is left for the fields beside the content.
+REQUEST_MAX_BYTES = 2_621_440
+REQUEST_ROOM_BYTES = 8_192
+
+# Part of the wiki's detail when it refuses an edit the page already has,
+# a check it makes before any other, a lock or a stale revision included.
+# (The wiki gives it no error code of its own, so its text is matched.)
+ALREADY_HAS_IT = "Nothing to change: the page already has that title"
 
 # markdown2's tab width, which the wiki expands tabs to when it saves.
 TAB_WIDTH = 4
@@ -116,24 +146,28 @@ def checked_text(
 async def store_proposal(proposal: dict) -> tuple[str, int]:
     """Keep *proposal* for the user to review, under a new single-use
     token; returns the token and when the proposal expires."""
-    token = secrets.token_urlsafe(24)
+    token = secrets.token_urlsafe(TOKEN_BYTES)
     expires_at = int(time.time()) + WIKI_EDIT_TTL_SECONDS
     try:
         await get_session().store_wiki_edit(
             token, {**proposal, "expires_at": expires_at}
         )
     except SessionUnavailableError as exc:
-        raise WikiAPIError(
+        raise SessionStoreError(
             "The change couldn't be kept for review just now. Try again "
-            "in a moment.",
-            "store",
+            "in a moment."
         ) from exc
     return token, expires_at
 
 
-def checked_change(arguments: dict, tool_name: str) -> dict:
+def checked_change(
+    arguments: dict, tool_name: str, *, new_title: bool = True
+) -> dict:
     """*arguments* with the text fields a create or an edit sends checked
-    and, where the wiki strips them, stripped (see ``checked_text``)."""
+    and, where the wiki strips them, stripped (see ``checked_text``). A
+    title is checked for the path it makes only if it's *new_title*: an
+    edit checks that once it knows the title has changed, since a page
+    keeps its path when its title doesn't change."""
     arguments = dict(arguments)
     arguments["change_message"] = checked_text(
         arguments["change_message"],
@@ -142,7 +176,16 @@ def checked_change(arguments: dict, tool_name: str) -> dict:
         max_length=CHANGE_MESSAGE_MAX_LENGTH,
     )
     if "title" in arguments:
-        arguments["title"] = checked_title(arguments["title"], tool_name)
+        arguments["title"] = (
+            checked_title(arguments["title"], tool_name)
+            if new_title
+            else checked_text(
+                arguments["title"],
+                "title",
+                tool_name,
+                max_length=TITLE_MAX_LENGTH,
+            )
+        )
     if "content" in arguments:
         arguments["content"] = checked_text(
             arguments["content"], "content", tool_name, strip=False
@@ -177,7 +220,8 @@ def checked_title(title: str, tool_name: str) -> str:
     """*title* checked as ``checked_text`` checks it, and for the slug the
     wiki would make from it: one with no ASCII letters or digits is empty,
     which gives the page its directory's path, where it can't be reached,
-    and one that expands past what the wiki stores fails to save."""
+    and one that expands past what the wiki stores (with room for the
+    `-2` it adds to a slug already in use) fails to save."""
     title = checked_text(
         title, "title", tool_name, max_length=TITLE_MAX_LENGTH
     )
@@ -192,8 +236,8 @@ def checked_title(title: str, tool_name: str) -> str:
         )
     if len(slug) > SLUG_MAX_LENGTH:
         raise invalid(
-            f"`title` makes a path {len(slug):,} characters long; the wiki "
-            f"allows {SLUG_MAX_LENGTH:,}. Shorten it.",
+            f"`title` makes a path {len(slug):,} characters long; it can be "
+            f"at most {SLUG_MAX_LENGTH:,}. Shorten it.",
             tool_name,
             ["title"],
             "text_too_long",
@@ -239,8 +283,24 @@ def already_saved(exc: WikiAPIError) -> bool:
     return (
         exc.status == "400"
         and exc.code == "invalid_request"
-        and NOTHING_TO_CHANGE in str(exc)
+        and ALREADY_HAS_IT in str(exc)
     )
+
+
+def checked_size(content: str, tool_name: str, field: str = "content") -> None:
+    """Refuse *content* that would make a request bigger than the wiki
+    reads, which it would refuse on save, after the user had reviewed it.
+    Measured as JSON, as it's sent."""
+    size = len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+    if size > REQUEST_MAX_BYTES - REQUEST_ROOM_BYTES:
+        limit = (REQUEST_MAX_BYTES - REQUEST_ROOM_BYTES) // 1024
+        raise invalid(
+            f"The page source is {size // 1024:,} KiB as sent; the wiki "
+            f"takes at most {limit:,} KiB.",
+            tool_name,
+            [field],
+            "text_too_long",
+        )
 
 
 def count_lines(n: int) -> str:
@@ -295,6 +355,7 @@ async def render_preview(
     tool_name: str,
     *,
     strict: bool = True,
+    directory: str | None = None,
 ) -> dict | None:
     """The wiki's preview of *content*, with placeholders filled from
     *data_source_url*: its rendered ``html``, as the user would see it,
@@ -303,21 +364,47 @@ async def render_preview(
     the change being reviewed.
 
     What means the save would be refused too is raised: a rate limit, a
-    sign-in the wiki doesn't accept or an account that can't edit it, and
-    when *strict*, an invalid request (a data source it doesn't allow), as
-    a bad argument to *tool_name*. Leave *strict* off when the save won't
-    send the data source, as for a page's own, which the wiki may since
-    have stopped allowing: it refuses only the preview, not the save."""
+    sign-in the wiki doesn't accept or an account that can't edit it, an
+    invalid request (content the wiki won't take, or when *strict*, a data
+    source it doesn't allow) as a bad argument to *tool_name*, and for a
+    new page in *directory*, a directory that doesn't exist. Leave
+    *strict* off when the save won't send the data source, as for a
+    page's own, which the wiki may since have stopped allowing: it
+    refuses only the preview, not the save.
+
+    *directory* is checked as a create would check it by a wiki that
+    takes it (wiki#204); one that doesn't ignores it."""
     body = {"content": content}
     if data_source_url:
         body["data_source_url"] = data_source_url
+    if directory is not None:
+        body["directory"] = directory
     try:
         preview = await wiki_write("POST", "preview/", body)
     except WikiAPIError as exc:
-        if strict and exc.code == "invalid_request":
+        if exc.code == "invalid_request":
             detail = str(exc).partition(": ")[2] or str(exc)
-            raise invalid(
-                detail, tool_name, ["data_source_url"], "wiki_invalid_request"
+            # The wiki names the field it refused; anything else is about
+            # the content.
+            field = next(
+                (
+                    name
+                    for name in ("data_source_url", "directory")
+                    if f"`{name}`" in detail
+                ),
+                "content",
+            )
+            if field != "data_source_url" or strict:
+                raise invalid(
+                    detail, tool_name, [field], "wiki_invalid_request"
+                ) from exc
+            return None
+        if exc.code == "not_found" and directory is not None:
+            raise WikiAPIError(
+                f"There's no directory {directory!r} you can see in the "
+                "wiki. List the pages to find the right one.",
+                exc.status,
+                code=exc.code,
             ) from exc
         if exc.status == "429":
             raise WikiAPIError(
@@ -343,6 +430,64 @@ def stored_content(preview: dict | None, content: str) -> str:
     if not isinstance(normalized, str):
         return expand_tabs(content)
     return with_final_newline_of(content, lf(normalized))
+
+
+def with_line_endings_of(stored: str, new: str) -> str:
+    """*new*, an edit of *stored* with LF line endings, with *stored*'s own
+    line endings: each line kept from *stored*, or put in place of one, has
+    the ending that line had there, and each added line the ending most of
+    *stored*'s lines have. So a page stored with CRLFs, or with a mix,
+    shows only the lines that changed in its history, as in the review
+    view's diff. The lines both start and end with are paired directly, so
+    only the part between is matched, as a diff does (in time that grows
+    faster than its length)."""
+    if "\r\n" not in stored:
+        return new
+    crlf = stored.count("\r\n") * 2 >= stored.count("\n")
+    old = stored.split("\n")
+    # Each of *stored*'s lines, as its LF form has it, and whether a CRLF
+    # ended it; its last has no ending.
+    old_lines = [
+        line[:-1] if n < len(old) - 1 and line.endswith("\r") else line
+        for n, line in enumerate(old)
+    ]
+    old_crlf = [
+        n < len(old) - 1 and line.endswith("\r") for n, line in enumerate(old)
+    ]
+    new_lines = new.split("\n")
+    endings = [crlf] * len(new_lines)
+
+    def keep(i: int, j: int) -> None:
+        # *stored*'s last line had no ending to keep.
+        if i < len(old) - 1:
+            endings[j] = old_crlf[i]
+
+    # The lines they start and end with alike.
+    head = 0
+    limit = min(len(old_lines), len(new_lines))
+    while head < limit and old_lines[head] == new_lines[head]:
+        keep(head, head)
+        head += 1
+    tail = 0
+    while tail < limit - head and old_lines[-1 - tail] == new_lines[-1 - tail]:
+        keep(len(old_lines) - 1 - tail, len(new_lines) - 1 - tail)
+        tail += 1
+    # The part between, matched as a diff would match it.
+    matcher = difflib.SequenceMatcher(
+        None,
+        old_lines[head : len(old_lines) - tail],
+        new_lines[head : len(new_lines) - tail],
+    )
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("equal", "replace"):
+            for k in range(min(i2 - i1, j2 - j1)):
+                keep(head + i1 + k, head + j1 + k)
+    return "\n".join(
+        line + "\r" if ending and n < len(new_lines) - 1 else line
+        for n, (line, ending) in enumerate(
+            zip(new_lines, endings, strict=True)
+        )
+    )
 
 
 def with_final_newline_of(old: str, new: str) -> str:

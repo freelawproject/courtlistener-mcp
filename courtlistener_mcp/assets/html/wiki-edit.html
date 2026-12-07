@@ -54,6 +54,14 @@
      padding. */
   #new-source, #old-source { padding: 8px 12px; white-space: pre-wrap; }
   .add { background: var(--add-bg); color: var(--add-fg); }
+  .invisible, .trailing {
+    outline: 1px dashed currentColor; border-radius: 2px;
+  }
+  pre span.invisible, pre span.trailing { display: inline; padding: 0; }
+  .notice {
+    margin-bottom: 12px; padding: 8px 12px; font-size: 0.875rem;
+    border: 1px solid var(--del-fg); border-radius: 3px; color: var(--del-fg);
+  }
   .del { background: var(--del-bg); color: var(--del-fg); }
   .hunk, .file { color: var(--muted); }
   .actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
@@ -107,9 +115,11 @@
   th, td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
   th { background: var(--panel); }
   hr { border: none; border-top: 1px solid var(--border); }
-  .btn {
+  /* The wiki's link buttons, outlined so none can pass for the view's
+     own Save button. */
+  a.btn {
     display: inline-block; padding: 6px 14px; border-radius: 3px;
-    background: var(--accent); color: var(--accent-fg); text-decoration: none;
+    border: 1px solid var(--accent); text-decoration: none;
   }
   .markdown-alert {
     margin: 1em 0; padding: 8px 14px; border-left: 4px solid var(--alert);
@@ -147,6 +157,7 @@
     </header>
     <div class="meta" id="details"></div>
     <div class="data-source" id="data-source" hidden></div>
+    <div class="notice" id="invisible" hidden>This change has characters that don't show, or that change the direction of the text around them. They're marked in the diff and sources as their code points.</div>
     <div class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="diff" aria-selected="true">Diff</button>
       <button class="tab" role="tab" data-tab="new-preview" aria-selected="false">New preview</button>
@@ -176,21 +187,89 @@
     // Starts a save's error when the proposal is gone (expired, saved or
     // discarded); GONE_MESSAGE in lib/wiki_edits.py.
     const GONE_MESSAGE = "This change is no longer waiting to be saved";
-    // Starts a save's error when a try may have saved it but it can't be
-    // tried again; MAYBE_SAVED_MESSAGE in lib/wiki_edits.py.
+    // Starts a save's error when a try may have saved it; if the error
+    // also ends with RETRY_HINT, it's kept, and another try will find out.
+    // MAYBE_SAVED_MESSAGE in lib/wiki_edits.py.
     const MAYBE_SAVED_MESSAGE = "This change may already have been saved";
+    // Ends a save's error when it failed for good and nothing was saved;
+    // PROPOSE_AGAIN in lib/wiki_edits.py.
+    const PROPOSE_AGAIN = "Ask for it to be proposed again.";
+    // Starts a save's error when the server's session store failed as it
+    // took the proposal: nothing was sent, but the proposal may be gone.
+    // STORE_FAILED_MESSAGE in lib/wiki_edits.py.
+    const STORE_FAILED_MESSAGE = "The server couldn't read the change from its session store, so nothing was sent to the wiki";
+    // How long Discard waits to hear back from the server.
+    const DISCARD_WAIT_MS = 20000;
     const $ = (id) => document.getElementById(id);
     const app = new globalThis.App({ name: "CourtListener wiki edit", version: "0.1.0" });
     let proposal = null;
     let finished = false;
-    // Whether a save's answer was lost, so it may have saved after all.
-    let answerLost = false;
-    // Whether Save was tried at all, so a failure may have saved it.
-    let tried = false;
+    // Whether a try may have saved it: its answer was lost, or the server
+    // said it may have.
+    let maybeSaved = false;
+    // Whether a try failed in a way the view doesn't know, after which a
+    // gone proposal may have been saved.
+    let unknownFailure = false;
+    // Whether a try found the session store down, after which a gone
+    // proposal may have been lost rather than saved.
+    let storeFailed = false;
+    // Whether a save is out, waiting for the server's answer.
+    let saving = false;
 
+    // Characters that don't show, or that reorder the text around them
+    // (bidi controls), which could make a line read as something other
+    // than what it is. They're shown as their code points, marked, as is
+    // whitespace at the end of a line (two spaces there are a line break
+    // in Markdown).
+    // Joiners (U+200C, U+200D) are left alone: emoji and scripts such as
+    // Persian need them. Tag characters (U+E0000 on) are marked: they can
+    // carry hidden text.
+    const INVISIBLE = /[\u00AD\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
+    let hasInvisible = false;
+
+    // *text* (one line) as nodes, with what doesn't show marked.
+    function visibleLine(text) {
+      const nodes = [];
+      const trailing = /[ \t]+$/.exec(text);
+      const body = trailing ? text.slice(0, trailing.index) : text;
+      let at = 0;
+      for (const m of body.matchAll(INVISIBLE)) {
+        nodes.push(body.slice(at, m.index));
+        const mark = document.createElement("span");
+        mark.className = "invisible";
+        mark.textContent = `<U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`;
+        mark.title = "An invisible or direction-changing character";
+        nodes.push(mark);
+        hasInvisible = true;
+        at = m.index + m[0].length;
+      }
+      nodes.push(body.slice(at));
+      if (trailing) {
+        const mark = document.createElement("span");
+        mark.className = "trailing";
+        mark.textContent = trailing[0].replace(/\t/g, "→").replace(/ /g, "·");
+        mark.title = "Whitespace at the end of the line";
+        nodes.push(mark);
+      }
+      return nodes;
+    }
+
+    // Source text, line by line, with what doesn't show marked.
+    function visibleText(el, text) {
+      el.replaceChildren();
+      (text || "").split("\n").forEach((part, n) => {
+        if (n) el.append("\n");
+        el.append(...visibleLine(part));
+      });
+    }
+
+    // A diff line: its first character is the diff's own (" ", "+" or
+    // "-"), so only the rest is marked, or a blank unchanged line, " ",
+    // would read as trailing whitespace.
     function line(text, cls) {
       const span = document.createElement("span");
-      span.textContent = text || " ";
+      if (text) span.append(text[0], ...visibleLine(text.slice(1)));
+      else span.textContent = " ";
       if (cls) span.className = cls;
       return span;
     }
@@ -256,8 +335,9 @@
         row.textContent = `${label}: ${show(c.old)} → ${show(c.new)}`;
         return row;
       }));
-      $("new-source").textContent = p.new_source;
-      $("old-source").textContent = p.old_source ?? "";
+      visibleText($("new-source"), p.new_source);
+      visibleText($("old-source"), p.old_source ?? "");
+      $("invisible").hidden = !hasInvisible;
       // Relative links resolve as on the page itself: a new page's URL
       // isn't known yet, but it's in the directory.
       const base = p.action === "create" ? `${p.url}/` : p.url;
@@ -276,6 +356,13 @@
     function expire() {
       if (finished) return;
       finish();
+      // A save still out reports how it went, expiry included.
+      if (saving) return;
+      if (maybeSaved) {
+        setStatus("This proposal has expired, and an earlier try to save it may have gone through. Check the page before asking for it to be proposed again.");
+        tellModel(`The user tried to save ${what()}, and a try may have saved it, but the proposal expired before it could be tried again to find out. Read the page to see whether it was saved before proposing it again.`);
+        return;
+      }
       setStatus("This proposal has expired. Ask for it to be proposed again.");
     }
 
@@ -395,10 +482,12 @@
     }
 
     // A click in a preview reaches here from its shadow root, so the link
-    // is found along the event's path. A middle click (auxclick) is
-    // handled the same way, so it can't open the link behind the host's
-    // back.
+    // is found along the event's path. A middle click (an auxclick with
+    // the middle button) is handled the same way, so it can't open the
+    // link behind the host's back. A right click is an auxclick too, but
+    // it's for the context menu (to copy the link), so it's left alone.
     function onLinkClick(event) {
+      if (event.type === "auxclick" && event.button !== 1) return;
       const a = event.composedPath().find((node) => linkTarget(node) != null);
       if (!a) return;
       const href = linkTarget(a).trim();
@@ -478,69 +567,40 @@
       tab.addEventListener("click", () => selectTab(tab.dataset.tab));
     }
 
+    // The JSON a tool result carries, or null.
+    function resultData(result) {
+      try {
+        const data = JSON.parse(rawText(result));
+        return data && typeof data === "object" ? data : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // What the user and the model are told when a gone proposal can't be
+    // saved, from what earlier tries found.
+    function whyGone() {
+      if (maybeSaved) return "An earlier try to save it may have gone through.";
+      if (unknownFailure) return "An earlier try failed in a way that may have saved it.";
+      if (storeFailed) return "It may have been lost when the server's session store failed, before anything was sent from this view, or been saved from another view.";
+      return "It expired, was already saved or discarded (perhaps in another view), or the connector was reconnected since.";
+    }
+
     $("save").addEventListener("click", async () => {
       if (!proposal || finished) return;
       // Discard can't stop a save in flight, so it waits with Save.
       setButtons(false);
-      tried = true;
       setStatus("Saving…");
+      let result;
+      saving = true;
       try {
-        const result = await app.callServerTool({
+        result = await app.callServerTool({
           name: "wiki_confirm_edit",
           arguments: { token: proposal.token },
         });
-        let page = null;
-        if (!result.isError) {
-          try { page = JSON.parse(rawText(result)); } catch (e) {}
-        }
-        if (!page || !(page.revision || page.path)) {
-          const text = resultText(result);
-          if (text.endsWith(RETRY_HINT)) {
-            if (!finished) {
-              setStatus(text, "error");
-              setButtons(true);
-              return;
-            }
-            // It expired while this try was out, so there's no second try,
-            // and an outage may have saved it.
-            // The error without its "you can try again" ending.
-            let failure = text.slice(0, -RETRY_HINT.length)
-              .replace(/(The change is kept, so|;)\s*$/, "").trim();
-            if (failure && !/[.!?]$/.test(failure)) failure += ".";
-            setStatus(`${failure} The proposal has since expired, so it can't be tried again. Check the page before asking for it to be proposed again.`, "error");
-            await tellModel(`The user tried to save ${what()}, but it failed (${text}), and the proposal expired before it could be tried again. Read the page to see whether it was saved before proposing it again.`);
-            return;
-          }
-          finish();
-          if (text.startsWith(GONE_MESSAGE)) {
-            // Not a failure: after a lost answer, most likely the first
-            // try saved it.
-            const maybe = answerLost
-              ? "An earlier try's answer was lost, so it may well have been saved."
-              : "It expired, or was already saved or discarded.";
-            setStatus(`This change is no longer waiting to be saved. ${maybe} Check the page.`);
-            await tellModel(`The user tried to save ${what()}, but it was no longer waiting to be saved. ${maybe} Read the page to see whether it was saved before proposing it again.`);
-            return;
-          }
-          if (text.startsWith(MAYBE_SAVED_MESSAGE)) {
-            // Neither saved nor failed: only the page can say which.
-            setStatus(text);
-            await tellModel(`The user tried to save ${what()}, and it may or may not have been saved: ${text} Read the page to see whether it was saved before proposing it again.`);
-            return;
-          }
-          setStatus(text || "The wiki refused the change.", "error");
-          await tellModel(`The user tried to save ${what()}, but it failed: ${text}`);
-          return;
-        }
-        finish();
-        const revision = page.revision != null ? ` as revision ${page.revision}` : "";
-        setStatus(proposal.action === "create"
-          ? `Created at ${page.path ?? "?"}.`
-          : `Saved${revision}.`, "ok");
-        await tellModel(`The user saved ${what()}; it is now${page.revision != null ? ` revision ${page.revision}` : ""} at path ${page.path ?? proposal.path}.`);
       } catch (e) {
         // The save may have gone through and only its answer been lost.
-        answerLost = true;
+        maybeSaved = true;
         if (finished) {
           // It expired while this try was out, so it can't be tried again.
           setStatus("This proposal has expired, but the answer to the last try to save it was lost, so it may have been saved. Check the page before asking for it to be proposed again.");
@@ -548,9 +608,96 @@
           return;
         }
         setButtons(true);
-        setStatus(`Couldn't hear back from the server (${e.message || e}). It may have saved; you can try again, and you'll be told if it already has.`, "error");
+        setStatus(`Couldn't hear back from the server (${e.message || e}). It may have been saved. You can try again: if it was, you'll be told it's no longer waiting.`, "error");
+        return;
+      } finally {
+        saving = false;
       }
+      const data = result.isError ? null : resultData(result);
+      if (data && data.path) {
+        finish();
+        const revision = data.revision != null ? ` as revision ${data.revision}` : "";
+        setStatus(proposal.action === "create"
+          ? `Created at ${data.path}.`
+          : `Saved${revision}.`, "ok");
+        await tellModel(`The user saved ${what()}; it is now${data.revision != null ? ` revision ${data.revision}` : ""} at path ${data.path}.`);
+        return;
+      }
+      const text = resultText(result);
+      if (data && !result.isError) {
+        // Refused before the proposal was taken (the sign-in needs
+        // renewing, say), so it can be saved once that's put right.
+        setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
+        setButtons(true);
+        return;
+      }
+      if (text.startsWith(MAYBE_SAVED_MESSAGE)) maybeSaved = true;
+      if (text.startsWith(STORE_FAILED_MESSAGE)) storeFailed = true;
+      if (text.endsWith(RETRY_HINT)) {
+        if (!finished) {
+          setStatus(text, "error");
+          setButtons(true);
+          return;
+        }
+        // It expired while this try was out, so there's no second try.
+        if (maybeSaved) {
+          setStatus("The proposal expired while it was being saved, and a try may have saved it. Check the page before asking for it to be proposed again.", "error");
+          await tellModel(`The user tried to save ${what()}, and a try may have saved it, but the proposal expired before it could be tried again to find out. Read the page to see whether it was saved before proposing it again.`);
+          return;
+        }
+        // The error without its "you can try again" ending.
+        let failure = text.slice(0, -RETRY_HINT.length)
+          .replace(/(The change is kept, so|If it's still there,|;)\s*$/, "").trim();
+        if (failure && !/[.!?]$/.test(failure)) failure += ".";
+        setStatus(`${failure} The proposal has since expired, so it can't be tried again. Ask for it to be proposed again.`, "error");
+        await tellModel(`The user tried to save ${what()}, but it failed (${failure}), and the proposal expired before it could be tried again. Nothing was saved; propose it again if the user still wants it.`);
+        return;
+      }
+      if (text.startsWith(GONE_MESSAGE)) {
+        finish();
+        const why = whyGone();
+        setStatus(`This change is no longer waiting to be saved. ${why} Check the page.`);
+        await tellModel(`The user tried to save ${what()}, but it was no longer waiting to be saved. ${why} Read the page to see whether it was saved before proposing it again.`);
+        return;
+      }
+      if (text.startsWith(MAYBE_SAVED_MESSAGE)) {
+        // Neither saved nor failed: only the page can say which.
+        finish();
+        setStatus(text);
+        await tellModel(`The user tried to save ${what()}, and it may or may not have been saved: ${text} Read the page to see whether it was saved before proposing it again.`);
+        return;
+      }
+      if (text.endsWith(PROPOSE_AGAIN)) {
+        finish();
+        setStatus(text, "error");
+        await tellModel(`The user tried to save ${what()}, but it failed, and nothing was saved: ${text}`);
+        return;
+      }
+      // An error the server didn't word for the view (a tool missing
+      // mid-deploy, say): the proposal may still be waiting, so Save stays,
+      // but whether this try reached the wiki isn't known.
+      unknownFailure = true;
+      setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
+      setButtons(true);
     });
+
+    // Said after an error that leaves Save on, if the proposal expired
+    // while that try was out (setButtons then keeps Save off).
+    function expiredNote() {
+      if (!finished) return "";
+      return unknownFailure || maybeSaved
+        ? " The proposal has since expired, and that try may have saved it. Check the page before asking for it to be proposed again."
+        : " The proposal has since expired. Ask for it to be proposed again.";
+    }
+
+    // *promise*, or a rejection once *ms* have passed without it settling.
+    function within(promise, ms) {
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("no answer in time")), ms);
+      });
+      return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    }
 
     $("discard").addEventListener("click", async () => {
       if (!proposal || finished) return;
@@ -562,31 +709,40 @@
       // after a lost answer or an outage, "nothing was saved" may not be
       // true.
       let data = null;
+      let failure = "";
       try {
-        const result = await app.callServerTool({
+        const result = await within(app.callServerTool({
           name: "wiki_discard_edit",
           arguments: { token: proposal.token },
-        });
-        if (!result.isError) data = JSON.parse(rawText(result));
-      } catch (e) {}
-      if (data && data.discarded && !data.maybe_saved) {
+        }), DISCARD_WAIT_MS);
+        data = result.isError ? null : resultData(result);
+        if (!data || typeof data.discarded !== "boolean") {
+          failure = resultText(result);
+          data = null;
+        }
+      } catch (e) {
+        failure = e.message || String(e);
+      }
+      const maybe = maybeSaved || unknownFailure;
+      if (data && data.discarded && !(data.maybe_saved || maybe)) {
         setStatus("Discarded. Nothing was saved.");
         await tellModel(`The user discarded ${what()}; nothing was saved.`);
       } else if (data && data.discarded) {
-        setStatus(data.message);
+        setStatus("Discarded, but an earlier try to save it may have gone through. Check the page.");
         await tellModel(`The user discarded ${what()}, but an earlier try to save it may have gone through. Read the page to see whether it was saved.`);
-      } else if (data || answerLost) {
-        const why = answerLost
-          ? "The answer to an earlier try to save it was lost, so it may have been saved."
-          : "It expired, or was already saved or discarded, perhaps in another view.";
-        setStatus(`It was no longer waiting to be saved. ${why} Check the page.`);
-        await tellModel(`The user tried to discard ${what()}, but it was no longer waiting to be saved. ${why} Read the page to see whether it was saved.`);
-      } else if (tried) {
-        setStatus("Discarded here, but the server couldn't be told, and an earlier try to save it may have gone through. Check the page.");
-        await tellModel(`The user discarded ${what()}, but an earlier try to save it may have gone through. Read the page to see whether it was saved.`);
+      } else if (data) {
+        // The server no longer had it, so it may have been saved.
+        const why = data.maybe_saved ? ` ${whyGone()}` : "";
+        setStatus(`It was no longer waiting to be saved.${why} Check the page.`);
+        await tellModel(`The user tried to discard ${what()}, but it was no longer waiting to be saved.${why} Read the page to see whether it was saved.`);
       } else {
-        setStatus("Discarded. Nothing was saved. (The server couldn't be told; the proposal expires on its own.)");
-        await tellModel(`The user discarded ${what()}; nothing was saved.`);
+        // The server wasn't told, so the proposal may still be waiting.
+        const reason = failure ? ` (${failure.replace(/[.\s]+$/, "")})` : "";
+        const saved = maybe
+          ? "An earlier try to save it may have gone through. Check the page."
+          : "Nothing was saved.";
+        setStatus(`Discarded here, but the server couldn't be told${reason}, so a view shown again could still save it until it expires. ${saved}`);
+        await tellModel(`The user discarded ${what()}, but the server couldn't be told, so it could still be saved from a view shown again until it expires. ${saved}`);
       }
     });
 

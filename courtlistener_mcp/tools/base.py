@@ -25,6 +25,8 @@ from pydantic import Field
 from courtlistener_mcp.exceptions import (
     MissingDataError,
     SentryExemptToolError,
+    SessionStoreError,
+    SessionStoreToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
     UpstreamCourtListenerError,
@@ -348,6 +350,8 @@ class MCPTool(Tool):
             raise WikiToolError(
                 str(exc), tool_name=self.name, status=exc.status
             ) from exc
+        except SessionStoreError as exc:
+            raise SessionStoreToolError(str(exc), tool_name=self.name) from exc
         except httpx.HTTPError as exc:
             raise UpstreamCourtListenerError(
                 f"Upstream CourtListener request failed: {exc}",
@@ -417,6 +421,11 @@ class WikiTool(MCPTool):
 
     A sign-in without ``WIKI_SCOPES`` gets a message asking the user to
     reconnect, and the wiki is not called."""
+
+    writes: ClassVar[bool] = False
+    """Whether the tool writes to the wiki as the user, which needs an
+    OAuth sign-in: API token and stdio sessions can only read the wiki,
+    and aren't shown the tools that write."""
 
     async def call(self, arguments: dict) -> dict | ToolResult:
         if missing_wiki_scopes():

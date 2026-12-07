@@ -12,8 +12,10 @@ from courtlistener_mcp.lib.wiki import (
 from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     checked_change,
+    checked_size,
     count_lines,
     invalid,
+    lf,
     lines,
     render_preview,
     store_proposal,
@@ -52,6 +54,7 @@ class WikiProposeNewPageTool(WikiTool):
         open_world_hint=False,
     )
     meta: dict | None = WIKI_EDIT_VIEW.tool_meta()
+    writes = True
 
     def get_input_schema(self) -> dict:
         return {
@@ -105,11 +108,19 @@ class WikiProposeNewPageTool(WikiTool):
             if field in arguments and arguments[field] != ""
         }
         title = arguments["title"]
-        # As the wiki will store it: with its tabs expanded, and in the
-        # wiki's own normalized form if the preview gives it.
-        content = stored_content(None, arguments["content"])
+        # As the wiki will store it: with LF line endings, as the wiki's
+        # own normalization gives them, its tabs expanded, and in that
+        # normalized form if the preview gives it.
+        content = stored_content(None, lf(arguments["content"]))
+        checked_size(content, self.name)
+        # The preview checks the directory as the create will, if the
+        # wiki takes it there: a missing one, or one the user can't
+        # create pages in, is refused now rather than at Create.
         preview = await render_preview(
-            content, data_source.get("data_source_url"), self.name
+            content,
+            data_source.get("data_source_url"),
+            self.name,
+            directory=directory,
         )
         content = stored_content(preview, content)
 

@@ -61,6 +61,8 @@ dev = [
     "tox-uv>=1.29.0",
     "py-key-value-aio[disk]",
     "asyncpg-stubs>=0.32.0",
+    "fakeredis[lua]>=2.26",
+    "playwright>=1.50",
 ]
 
 [project.scripts]

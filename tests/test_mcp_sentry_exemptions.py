@@ -552,8 +552,9 @@ def test_wiki_edit_arguments_are_scrubbed_from_traces():
 
 
 def test_a_session_store_outage_isnt_grouped_as_a_wiki_error():
-    from courtlistener_mcp.exceptions import WikiToolError, before_send
+    from courtlistener_mcp.exceptions import SessionStoreToolError, before_send
 
-    exc = WikiToolError("down", "wiki_confirm_edit", "store")
+    exc = SessionStoreToolError("down", "wiki_confirm_edit")
     event = before_send({}, {"exc_info": (type(exc), exc, None)})
     assert event["fingerprint"] == ["session-store"]
+    assert event["tags"] == {"tool": "wiki_confirm_edit"}

@@ -2,6 +2,7 @@
 user), and what the wiki tools share (scope checks, page paths and
 tidying, schema properties)."""
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -18,12 +19,33 @@ from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.settings import WIKI_SCOPES, settings
 from courtlistener_mcp.tokens import TokenKind
 
+# How long a write to the wiki may take in all. httpx's timeout is for
+# each phase (connecting, sending, waiting, reading), so one request could
+# take far longer; this keeps a save's answer inside the MCP Apps SDK's
+# 60-second wait for a tool call, so the review view hears how it went.
+WIKI_WRITE_DEADLINE_SECONDS = 40
+
+
+def oauth_sign_in() -> AccessToken | None:
+    """The current request's OAuth token, or None for an API token or a
+    stdio session, which read the wiki as the public and can't write."""
+    token = get_access_token()
+    if token is None or token.claims.get("token_kind") == TokenKind.API:
+        return None
+    return token
+
+
+def sentence(text: str) -> str:
+    """*text* ending as a sentence does, so more can follow it."""
+    text = text.rstrip()
+    return text if not text or text[-1] in ".!?" else f"{text}."
+
 
 async def wiki_get(path: str, **params: Any) -> dict:
     """GET *path* from the Free Law Project wiki's API as the current user."""
-    token = get_access_token()
-    headers = user_agent_header(stdio=token is None)
-    if token is not None and token.claims.get("token_kind") != TokenKind.API:
+    token = oauth_sign_in()
+    headers = user_agent_header(stdio=get_access_token() is None)
+    if token is not None:
         headers["Authorization"] = f"Bearer {token.token}"
     try:
         async with httpx.AsyncClient(
@@ -56,8 +78,8 @@ async def wiki_get(path: str, **params: Any) -> dict:
 def wiki_oauth_token() -> AccessToken:
     """The current user's OAuth token, which writing to the wiki needs: an
     API token or a stdio session can only read it, as the public."""
-    token = get_access_token()
-    if token is None or token.claims.get("token_kind") == TokenKind.API:
+    token = oauth_sign_in()
+    if token is None:
         raise WikiAPIError(
             "Editing the wiki needs an OAuth sign-in to this server, "
             "not an API token.",
@@ -73,12 +95,15 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     bearer; a refusal comes back as a ``WikiAPIError`` carrying the wiki's
     own explanation and error code. Redirects aren't followed: httpx would
     follow most as a body-less ``GET``, whose answer would pass for the
-    write's."""
+    write's. It takes at most ``WIKI_WRITE_DEADLINE_SECONDS``."""
     token = wiki_oauth_token()
     try:
-        async with httpx.AsyncClient(
-            base_url=settings.wiki_base_url, timeout=30
-        ) as http:
+        async with (
+            asyncio.timeout(WIKI_WRITE_DEADLINE_SECONDS),
+            httpx.AsyncClient(
+                base_url=settings.wiki_base_url, timeout=30
+            ) as http,
+        ):
             resp = await http.request(
                 method,
                 f"/api/v1/{path}",
@@ -95,14 +120,14 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     ) as exc:
         # Refused before anything was sent, so nothing was written.
         raise WikiAPIError(
-            f"The wiki could not be reached: {exc or type(exc).__name__}",
+            f"The wiki could not be reached: {reason(exc)}",
             "unreachable",
         ) from exc
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, TimeoutError) as exc:
         # Failed partway, perhaps after the wiki got the request.
         raise WikiAPIError(
             "The connection to the wiki failed before it answered: "
-            f"{exc or type(exc).__name__}",
+            f"{reason(exc)}",
             "connection",
         ) from exc
     if resp.is_success:
@@ -146,13 +171,21 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
         # A page from a proxy or the wiki's HTML rate limit page says
         # nothing worth showing; its status does.
         detail = ERROR_CODE_DETAILS.get(code or "") or resp.reason_phrase
-    detail = with_refusal_facts(detail, error)
+    detail = sentence(with_refusal_facts(detail, error))
     failed = "couldn't take" if resp.status_code >= 500 else "refused"
     raise WikiAPIError(
         f"The wiki {failed} the change (HTTP {resp.status_code}): {detail}",
         str(resp.status_code),
         code=code,
     )
+
+
+def reason(exc: Exception) -> str:
+    """Why *exc* happened, in a sentence: its message, or for one without
+    a message (as timeouts often are), its kind."""
+    if isinstance(exc, TimeoutError):
+        return "it took too long."
+    return sentence(str(exc) or type(exc).__name__)
 
 
 # What the wiki's error codes mean, for errors it gives without a detail.
@@ -167,7 +200,9 @@ ERROR_CODE_DETAILS = {
 def with_refusal_facts(detail: str, error: dict) -> str:
     """The wiki's *detail* with the facts it gives beside it: when an edit
     lock lapses and who holds it, which the detail names only as
-    ``locked_until``, and the revision a stale edit lost to."""
+    ``locked_until``, and the revision a stale edit lost to. The holder's
+    name is one they chose, so it's quoted, on one line and kept short:
+    it reaches the model, and shouldn't read as anything but a name."""
     until = error.get("locked_until")
     if isinstance(until, str):
         try:
@@ -178,14 +213,26 @@ def with_refusal_facts(detail: str, error: dict) -> str:
         if "locked_until" in detail:
             detail = detail.replace("locked_until", until)
         else:
-            detail += f" The lock lapses at {until}."
+            detail = f"{sentence(detail)} The lock lapses at {until}."
     holder = error.get("locked_by")
-    if isinstance(holder, str) and holder and detail.startswith("Someone "):
-        detail = holder + detail.removeprefix("Someone")
+    name = (
+        # Without quotes of its own, which could end the one it's in.
+        " ".join(holder.replace("“", "'").replace("”", "'").split())[
+            :HOLDER_NAME_MAX_LENGTH
+        ]
+        if isinstance(holder, str)
+        else ""
+    )
+    if name and detail.startswith("Someone "):
+        detail = f"The wiki user “{name}”" + detail.removeprefix("Someone")
     revision = error.get("revision")
     if error.get("error") == "conflict" and isinstance(revision, int):
-        detail += f" It is now at revision {revision}."
+        detail = f"{sentence(detail)} It is now at revision {revision}."
     return detail
+
+
+# How much of an edit lock holder's name is shown.
+HOLDER_NAME_MAX_LENGTH = 80
 
 
 MISSING_WIKI_SCOPES_MESSAGE = (
@@ -207,8 +254,8 @@ def missing_wiki_scopes() -> bool:
 
     API token and stdio sessions have no scopes; they read the wiki as
     the public, as ``wiki_get`` sends them without a credential."""
-    token = get_access_token()
-    if token is None or token.claims.get("token_kind") == TokenKind.API:
+    token = oauth_sign_in()
+    if token is None:
         return False
     return not set(WIKI_SCOPES) <= set(token.scopes)
 
@@ -258,6 +305,10 @@ def page_path(
         # The client would resolve them, sending the request outside
         # `pages/` on the wiki's API.
         raise invalid(f"`{argument}` can't contain `.` or `..` segments.")
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise invalid(f"`{argument}` isn't valid Unicode.") from None
     return path
 
 

@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from courtlistener_mcp.exceptions import (
     SessionDataNotFoundError,
+    SessionStoreToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
     UpstreamCourtListenerError,
@@ -108,14 +109,13 @@ def error_outcome(exc: BaseException) -> str:
         return "unauthorized"
     if isinstance(exc, UpstreamCourtListenerError):
         return "upstream_error"
+    if isinstance(exc, SessionStoreToolError):
+        return "store_unavailable"
     if isinstance(exc, WikiToolError):
         if exc.status == "401":
             return "unauthorized"
         if exc.status == "429":
             return "rate_limited"
-        if exc.status == "store":
-            # The server's own session store, not the wiki.
-            return "store_unavailable"
         if exc.status.isdigit() and int(exc.status) < 500:
             return "api_error"
         return "upstream_error"

@@ -19,7 +19,9 @@ from courtlistener_mcp.lib.wiki_edits import (
     PROPOSAL_META_KEY,
     apply_edits,
     checked_change,
+    checked_size,
     checked_text,
+    checked_title,
     count_lines,
     invalid,
     lf,
@@ -28,6 +30,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     store_proposal,
     stored_content,
     with_final_newline_of,
+    with_line_endings_of,
     without_nulls,
 )
 from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
@@ -65,6 +68,7 @@ class WikiProposeEditTool(WikiTool):
         open_world_hint=False,
     )
     meta: dict | None = WIKI_EDIT_VIEW.tool_meta()
+    writes = True
 
     def get_input_schema(self) -> dict:
         return {
@@ -134,7 +138,8 @@ class WikiProposeEditTool(WikiTool):
                 ["content", "edits"],
                 "content_and_edits",
             )
-        arguments = checked_change(arguments, self.name)
+        # The title's path is checked once it's known to be new.
+        arguments = checked_change(arguments, self.name, new_title=False)
 
         path = page_path(arguments["path"], self.name)
         page = await wiki_get(f"pages/{quote(path, safe='/')}", raw="true")
@@ -168,7 +173,10 @@ class WikiProposeEditTool(WikiTool):
         )
         # Edits' `new` text ends up in the content, so check it as content.
         checked_text(new_source, "edits", self.name, strip=False)
+        checked_size(new_source, self.name)
         new_title = arguments.get("title", page["title"])
+        if new_title != page["title"]:
+            checked_title(new_title, self.name)
         # Only the data source settings sent that differ from the page's.
         data_source = {
             field: arguments[field]
@@ -213,36 +221,46 @@ class WikiProposeEditTool(WikiTool):
                     strict="data_source_url" in data_source,
                 ),
             )
-            # The wiki's own normalization, if it gave it, which also
-            # turns pasted page URLs into wiki links.
-            new_source = stored_content(new_preview, new_source)
-            nothing_to_change()
+        # The wiki's own normalization, if it gave it, which also turns
+        # pasted page URLs into wiki links. Every save normalizes the
+        # page, so even one that leaves the source alone can change it:
+        # the diff shows that too.
+        new_source = stored_content(new_preview, new_source)
+        nothing_to_change()
 
         proposal = {
             "path": path,
             "base_revision": base_revision,
             "change_message": arguments["change_message"],
-            "title": new_title,
             # For the message if a retry finds the page gone.
             "renames": new_title != page["title"],
             **data_source,
         }
+        if new_title != page["title"]:
+            # Sent only when it changes, as the content is: then a retry
+            # the wiki refuses as making no change can only mean the page
+            # already has the whole change.
+            proposal["title"] = new_title
         if new_source != old_source:
-            # Sent only when it changes: sending it would make the wiki
-            # normalize it again, and the line endings would be redone.
-            proposal["content"] = (
-                new_source.replace("\n", "\r\n")
-                if "\r\n" in stored
-                else new_source
+            # Sent only when it changes, with the page's own line endings
+            # on the lines it keeps, so its history shows only the lines
+            # that changed.
+            proposal["content"] = await asyncio.to_thread(
+                with_line_endings_of, stored, new_source
             )
+            checked_size(proposal["content"], self.name)
         token, expires_at = await store_proposal(proposal)
-        diff_lines = list(
-            difflib.unified_diff(
-                lines(old_source),
-                lines(new_source),
-                fromfile=f"{path} (revision {base_revision})",
-                tofile=f"{path} (proposed)",
-                lineterm="",
+        # A big page's diff takes a while; it's worked out off the event
+        # loop, so other requests aren't kept waiting.
+        diff_lines = await asyncio.to_thread(
+            lambda: list(
+                difflib.unified_diff(
+                    lines(old_source),
+                    lines(new_source),
+                    fromfile=f"{path} (revision {base_revision})",
+                    tofile=f"{path} (proposed)",
+                    lineterm="",
+                )
             )
         )
         # Past the two file header lines, every + or - line is a change,

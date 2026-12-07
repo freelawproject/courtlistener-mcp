@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 import courtlistener_mcp.metrics as metrics_mod
 from courtlistener_mcp.exceptions import (
     SessionDataNotFoundError,
+    SessionStoreToolError,
     ToolArgumentValidationError,
     UnauthorizedToolError,
     UpstreamCourtListenerError,
@@ -126,13 +127,18 @@ class TestOutcomeFor:
             ("401", "unauthorized"),
             ("404", "api_error"),
             ("429", "rate_limited"),
-            ("store", "store_unavailable"),
             ("503", "upstream_error"),
             ("connection", "upstream_error"),
         ],
     )
     def test_classifies_wiki_errors_by_status(self, status, expected):
         assert error_outcome(WikiToolError("m", "t", status)) == expected
+
+    def test_a_session_store_outage_is_its_own_outcome(self):
+        assert (
+            error_outcome(SessionStoreToolError("m", "t"))
+            == "store_unavailable"
+        )
 
     def test_unknown_exception_is_error(self):
         assert error_outcome(RuntimeError("boom")) == "error"
@@ -144,7 +150,7 @@ class TestOutcomeFor:
             error_outcome(SessionDataNotFoundError("m", "t", "a")),
             error_outcome(UnauthorizedToolError("m", "t")),
             error_outcome(UpstreamCourtListenerError("m", "t", "503")),
-            error_outcome(WikiToolError("m", "t", "store")),
+            error_outcome(SessionStoreToolError("m", "t")),
             error_outcome(RuntimeError()),
         }
         for status in (401, 429, 404, 502):

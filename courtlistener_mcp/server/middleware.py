@@ -5,10 +5,10 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from fastmcp.exceptions import ToolError
-from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
-from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID, TokenKind
+from courtlistener_mcp.lib.wiki import oauth_sign_in
+from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID
 from courtlistener_mcp.tools import MCP_TOOLS
 from courtlistener_mcp.tools.base import WikiTool
 
@@ -19,12 +19,9 @@ WIKI_TOOL_NAMES = frozenset(
 # The wiki tools that write as the user, which need an OAuth sign-in: an
 # API token or a stdio session can only read the wiki.
 WIKI_WRITE_TOOL_NAMES = frozenset(
-    {
-        "wiki_propose_edit",
-        "wiki_propose_new_page",
-        "wiki_confirm_edit",
-        "wiki_discard_edit",
-    }
+    name
+    for name, tool in MCP_TOOLS.items()
+    if isinstance(tool, WikiTool) and tool.writes
 )
 
 
@@ -41,8 +38,8 @@ class WikiToolAccess(Middleware):
 
     def is_excluded(self) -> bool:
         """Whether the current request's client may not use the wiki tools."""
-        token = get_access_token()
-        if token is None or token.claims.get("token_kind") == TokenKind.API:
+        token = oauth_sign_in()
+        if token is None:
             return False
         return (
             token.client_id == UNKNOWN_CLIENT_ID
@@ -52,8 +49,7 @@ class WikiToolAccess(Middleware):
     @staticmethod
     def reads_only() -> bool:
         """Whether the current request's sign-in can only read the wiki."""
-        token = get_access_token()
-        return token is None or token.claims.get("token_kind") == TokenKind.API
+        return oauth_sign_in() is None
 
     def hidden(self) -> frozenset[str]:
         """The wiki tools the current request's sign-in may not use."""
