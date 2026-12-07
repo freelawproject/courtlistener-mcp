@@ -812,7 +812,7 @@ class TestAnalyzeCitationsClusterId:
         cl_client.opinions.list = MagicMock(
             side_effect=api_error(400, {"cluster": ["Select a valid choice."]})
         )
-        result = await tool_result(ReadDocumentTool(), {"cluster_id": 5})
+        result = await tool_result(AnalyzeCitationsTool(), {"cluster_id": 5})
         assert result == {
             "cluster_id": 5,
             "error": "No cluster found with id 5.",
