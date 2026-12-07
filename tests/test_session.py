@@ -296,6 +296,14 @@ class TestRedisSessionDegradation:
         run(session._set("key", "value", 60))
         run(session._delete("key"))
 
+    def test_degrading_logs_a_warning_not_an_error(self, caplog):
+        session = self._failing_session(RedisTimeoutError("read timeout"))
+        with caplog.at_level("WARNING", logger="courtlistener_mcp.session"):
+            run(session._get("key"))
+        (record,) = caplog.records
+        assert record.levelname == "WARNING"
+        assert "degrading to miss" in record.getMessage()
+
     def test_domain_methods_degrade_end_to_end(self, monkeypatch):
         """A blip mid-tool-call surfaces as "not found" (each reader
         already turns ``None`` into a clean retry message) instead of

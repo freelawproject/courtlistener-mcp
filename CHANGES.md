@@ -8,7 +8,7 @@ Features:
 -
 
 Changes:
--
+- Client disconnects are no longer reported to Sentry; `mcp_client_disconnects_total` counts them by `path` instead. A Redis call that times out or can't connect, which falls back to a cache miss, now logs a warning instead of an error.
 
 Fixes:
 - Users are no longer signed out when their client sends two refreshes at once. FastMCP 4.2 ends a grant when a rotated refresh token comes back more than 60 seconds later, and the losing duplicate could do that: it still reached CourtListener and, when CourtListener was slow, got an error the client retried minutes later. A duplicate refresh now waits for the one in flight and gets the same tokens, without calling CourtListener, and so does one arriving within 60 seconds after it, with `expires_in` counted from the original refresh. If the refresh in flight fails or is still running after 57 seconds, the duplicate gets a 503 with `Retry-After`, and a duplicate asking for different scopes gets `invalid_scope`. A replay after that window still ends the grant. The server also waits up to 55 seconds for CourtListener's token endpoint instead of 30, so a refresh CourtListener completes late no longer leaves the server holding a refresh token CourtListener has already rotated.

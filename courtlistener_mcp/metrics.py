@@ -67,6 +67,24 @@ auth_rejections_total = Counter(
     ["scheme", "issuer"],
 )
 
+client_disconnects_total = Counter(
+    "mcp_client_disconnects_total",
+    "Requests whose client hung up before their body was read, by path",
+    ["path"],
+)
+"""
+Labels:
+    path: one of DISCONNECT_PATHS, or "other"
+"""
+
+DISCONNECT_PATHS = ("/", "/token", "/register", "/consent")
+
+
+def count_client_disconnect(path: str) -> None:
+    label = path if path in DISCONNECT_PATHS else "other"
+    client_disconnects_total.labels(path=label).inc()
+
+
 OUTCOMES = (
     "ok",
     "validation_error",

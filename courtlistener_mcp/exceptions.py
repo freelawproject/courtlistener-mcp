@@ -5,6 +5,7 @@ import logging
 
 from fastmcp.exceptions import ToolError
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 
 class SentryExemptToolError(ToolError):
@@ -98,6 +99,7 @@ def before_send(event, hint):
 
     - Drops FastMCP's message-only "Error calling tool" log events.
     - Drops exempt-marked tool errors.
+    - Drops client disconnects.
     - ToolArgumentValidationErrors tagged by tool, arguments, and kind.
     - ValidationErrors tagged by model, fields, and kind.
     - UnauthorizedToolErrors tagged by tool.
@@ -116,7 +118,7 @@ def before_send(event, hint):
         return None
     exc_info = hint.get("exc_info")
     exc = exc_info[1] if exc_info is not None else None
-    if isinstance(exc, SentryExemptToolError):
+    if isinstance(exc, (SentryExemptToolError, ClientDisconnect)):
         return None
     if isinstance(exc, SessionDataNotFoundError):
         event["fingerprint"] = ["session-data-not-found"]
