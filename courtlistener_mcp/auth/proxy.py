@@ -7,12 +7,17 @@ from __future__ import annotations
 import logging
 import re
 import time
+from contextvars import ContextVar
 from typing import Any, cast
 
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
-from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient, _hash_token
+from fastmcp.server.auth.oauth_proxy.models import (
+    ProxyDCRClient,
+    RotatedRefreshToken,
+    _hash_token,
+)
 from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
 from key_value.aio.adapters.pydantic import PydanticAdapter
 from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
@@ -23,6 +28,7 @@ from mcp.server.auth.middleware.bearer_auth import (
 from mcp.server.auth.middleware.bearer_auth import (
     RequireAuthMiddleware as SDKRequireAuthMiddleware,
 )
+from mcp.server.auth.provider import AccessToken as SDKAccessToken
 from mcp.server.auth.provider import RefreshToken, TokenError
 from mcp.server.auth.provider import TokenVerifier as TokenVerifierProtocol
 from mcp.server.auth.settings import ClientRegistrationOptions
@@ -55,6 +61,7 @@ from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.metrics import (
     auth_rejections_total,
     oauth_registrations_total,
+    refresh_token_reuse_seconds,
 )
 from courtlistener_mcp.session import LockState, get_session
 from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID, TokenKind
@@ -68,6 +75,15 @@ LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
 # How long to wait for CourtListener's token endpoint, under the load
 # balancers' 60-second idle timeout.
 UPSTREAM_TIMEOUT_SECONDS = 55
+
+# When the refresh request being handled arrived, to tell a duplicate sent at
+# the same time from one retried later.
+_refresh_arrived_at: ContextVar[float | None] = ContextVar(
+    "refresh_arrived_at", default=None
+)
+
+# Set while a /revoke request is handled (see MarkRevocation).
+_revoking: ContextVar[bool] = ContextVar("revoking", default=False)
 
 
 class CourtListenerOAuthProxy(OAuthProxy):
@@ -123,14 +139,21 @@ class CourtListenerOAuthProxy(OAuthProxy):
         )
 
     # Duplicate refreshes get the tokens their twin was issued, as proposed in
-    # https://github.com/PrefectHQ/fastmcp/issues/4901. On every FastMCP
-    # upgrade, check whether FastMCP now does this itself; if so, remove
-    # these two overrides and auth/refresh.py.
+    # https://github.com/PrefectHQ/fastmcp/issues/4901, and a rotated refresh
+    # token that comes back later is refused without ending its grant. On
+    # every FastMCP upgrade, check whether FastMCP now does the first itself
+    # (if so, remove load_refresh_token, exchange_refresh_token and
+    # auth/refresh.py's replay), and that _end_grant_on_refresh_reuse is
+    # still the hook that ends a grant on reuse.
     async def load_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> RefreshToken | None:
         """A live refresh token, or one rotated in the last
-        ``REFRESH_REPLAY_SECONDS``, whose tokens are replayed."""
+        ``REFRESH_REPLAY_SECONDS``, whose tokens are replayed.
+
+        At ``/revoke``, a rotated refresh token of this client is also
+        loaded after that window, so that revoking it ends its grant."""
+        _refresh_arrived_at.set(time.time())
         replay = await self._refresh_replay(client, refresh_token)
         if replay is None:
             loaded = await super().load_refresh_token(client, refresh_token)
@@ -144,13 +167,92 @@ class CourtListenerOAuthProxy(OAuthProxy):
             ):
                 replay = await self._refresh_replay(client, refresh_token)
             if replay is None:
-                return None
+                return await self._refused(client, refresh_token)
         return RefreshToken(
             token=refresh_token,
             client_id=replay.client_id,
             scopes=replay.scopes,
             expires_at=None,
         )
+
+    async def _end_grant_on_refresh_reuse(
+        self, client: OAuthClientInformationFull, token_hash: str
+    ) -> None:
+        """Leave the grant alone when a rotated refresh token comes back.
+
+        FastMCP takes a reuse more than 60 seconds after the rotation as
+        theft and ends the grant, which signs out a client that already
+        holds the newer tokens whenever a stale copy of the old one turns up
+        late. The old token is still refused (``load_refresh_token`` returns
+        None), and refresh tokens still rotate."""
+
+    async def _refused(
+        self, client: OAuthClientInformationFull, refresh_token: str
+    ) -> RefreshToken | None:
+        """None for a refresh token past the replay window, counting it if
+        this client's rotation left it; at ``/revoke``, that token itself."""
+        rotated = await self._rotated(client.client_id, refresh_token)
+        if rotated is None:
+            return None
+        if _revoking.get():
+            return RefreshToken(
+                token=refresh_token,
+                client_id=rotated.client_id,
+                scopes=[],
+                expires_at=None,
+            )
+        seconds = time.time() - rotated.rotated_at
+        logger.info(
+            "Refused a rotated refresh token for client=%s (token_hash=%s), "
+            "%.0f s after its rotation",
+            client.client_id,
+            _hash_token(refresh_token)[:8],
+            seconds,
+        )
+        refresh_token_reuse_seconds.labels(outcome="refused").observe(seconds)
+        return None
+
+    async def _rotated(
+        self, client_id: str | None, refresh_token: str
+    ) -> RotatedRefreshToken | None:
+        """FastMCP's record of *refresh_token*'s rotation, if this client's.
+
+        A store error reads as no record, so it can't turn a refusal or a
+        revocation into a server error."""
+        try:
+            rotated = await self._rotated_refresh_store.get(
+                key=_hash_token(refresh_token)
+            )
+        except Exception:
+            logger.exception("Could not read a refresh token's rotation")
+            return None
+        if rotated is None or rotated.client_id != client_id:
+            return None
+        return rotated
+
+    async def revoke_token(self, token: SDKAccessToken | RefreshToken) -> None:
+        """Revoking a rotated refresh token ends its grant, as revoking the
+        live one does: upstream too, and its replay is dropped. FastMCP finds
+        no grant for it, since rotation deleted its mapping."""
+        if isinstance(token, RefreshToken) and (
+            rotated := await self._rotated(token.client_id, token.token)
+        ):
+            await self._refresh_replay_store.delete(
+                key=_hash_token(token.token)
+            )
+            upstream = await self._upstream_token_store.get(
+                key=rotated.upstream_token_id
+            )
+            if upstream is not None and upstream.refresh_token:
+                await self._revoke_upstream(upstream.refresh_token)
+            await self._end_grant(rotated.upstream_token_id)
+            logger.info(
+                "Revoked a rotated refresh token for client=%s and ended its "
+                "grant",
+                token.client_id,
+            )
+            return
+        await super().revoke_token(token)
 
     async def exchange_refresh_token(
         self,
@@ -223,6 +325,15 @@ class CourtListenerOAuthProxy(OAuthProxy):
             client.client_id,
             _hash_token(refresh_token)[:8],
         )
+        # A duplicate that arrived before its twin's tokens were issued was
+        # sent at the same time, not retried late.
+        arrived = _refresh_arrived_at.get() or time.time()
+        if arrived < replay.issued_at:
+            refresh_token_reuse_seconds.labels(outcome="concurrent").observe(0)
+        else:
+            refresh_token_reuse_seconds.labels(outcome="replayed").observe(
+                arrived - replay.issued_at
+            )
         return unseal(refresh_token, replay)
 
     def get_middleware(self) -> list:
@@ -268,6 +379,8 @@ class CourtListenerOAuthProxy(OAuthProxy):
             if isinstance(route, Route) and route.path == "/token":
                 cors = cast(CORSMiddleware, route.app)
                 cors.app = RetryRefreshPending(cors.app)
+            if isinstance(route, Route) and route.path == "/revoke":
+                route.app = MarkRevocation(route.app)
         return routes + alias
 
     async def get_client(
@@ -322,6 +435,21 @@ class RetryRefreshPending:
                 headers={"Retry-After": "1", "Cache-Control": "no-store"},
             )
             await response(scope, receive, send)
+
+
+class MarkRevocation:
+    """Mark a ``/revoke`` request, so that the proxy loads a rotated refresh
+    token presented to it and revoking that token ends its grant."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        reset = _revoking.set(True)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _revoking.reset(reset)
 
 
 class CourtListenerAuthBackend(BearerAuthBackend):

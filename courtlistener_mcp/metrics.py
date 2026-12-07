@@ -12,6 +12,7 @@ from prometheus_client import (
     REGISTRY,
     CollectorRegistry,
     Counter,
+    Histogram,
     generate_latest,
     multiprocess,
 )
@@ -79,6 +80,37 @@ Labels:
 """
 
 DISCONNECT_PATHS = ("/", "/token", "/register", "/consent")
+
+refresh_token_reuse_seconds = Histogram(
+    "mcp_refresh_token_reuse_seconds",
+    "Rotated refresh tokens presented again at the token endpoint, by "
+    "outcome, and how many seconds after their rotation they arrived",
+    ["outcome"],
+    buckets=(
+        1,
+        5,
+        10,
+        30,
+        60,
+        90,
+        120,
+        180,
+        240,
+        300,
+        450,
+        600,
+        1800,
+        3600,
+        21600,
+        86400,
+    ),
+)
+"""
+Labels:
+    outcome: concurrent for a duplicate that arrived while its twin's
+        refresh was in flight (observed as 0), replayed for one answered with
+        the tokens already issued, refused for one past the replay window
+"""
 
 
 def count_client_disconnect(path: str) -> None:
