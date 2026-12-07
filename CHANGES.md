@@ -5,6 +5,17 @@
 The following changes are not yet released, but are code complete:
 
 Features:
+-
+
+Changes:
+-
+
+Fixes:
+-
+
+### 1.3.3 - 2026-12-07
+
+Features:
 - Identify the server to CourtListener and the wiki with `courtlistener-mcp/<GIT_SHA> (MCP Server; +<MCP_BASE_URL>; Free Law Project)`, followed by the API client's own token, on tool calls, token verification, OAuth code exchange and refresh, and wiki requests. Stdio mode sends `stdio` in place of the URL, and builds without `GIT_SHA` send the package version. Before, these requests went out as httpx's default `python-httpx/x.y`, so MCP traffic looked like any Python script in CourtListener's logs.
 
 Changes:
