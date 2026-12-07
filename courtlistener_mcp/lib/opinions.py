@@ -1,7 +1,9 @@
 """Order and summarize the opinions in a cluster."""
 
 from courtlistener import AsyncCourtListener
+from courtlistener.exceptions import CourtListenerAPIError
 
+from courtlistener_mcp.exceptions import MissingDataError
 from courtlistener_mcp.lib.results import collect_results
 
 ORDERED_OPINION_TYPES = (
@@ -109,11 +111,25 @@ CLUSTER_OPINION_FIELDS = [
 async def resolve_cluster_opinions(
     cluster_id: int, client: AsyncCourtListener
 ) -> list[dict]:
-    """Return a cluster's opinions, summarized, main opinion first."""
-    response = client.opinions.list(
-        cluster=cluster_id, fields=CLUSTER_OPINION_FIELDS
-    )
-    opinions = summarize_opinions(await collect_results(response, 20))
+    """Return a cluster's opinions, summarized, main opinion first.
+
+    Raises MissingDataError when the cluster doesn't exist or has none.
+    """
+    try:
+        response = client.opinions.list(
+            cluster=cluster_id, fields=CLUSTER_OPINION_FIELDS
+        )
+        opinions = summarize_opinions(await collect_results(response, 20))
+    except CourtListenerAPIError as exc:
+        # CL answers an unknown cluster with a 400 on the `cluster` filter.
+        if exc.status_code == 400 and "cluster" in (exc.detail or {}):
+            raise MissingDataError(
+                f"No cluster found with id {cluster_id}.",
+                cluster_id=cluster_id,
+            ) from exc
+        raise
     if not opinions:
-        raise ValueError(f"Cluster {cluster_id} has no opinions.")
+        raise MissingDataError(
+            f"Cluster {cluster_id} has no opinions.", cluster_id=cluster_id
+        )
     return opinions

@@ -39,7 +39,10 @@ class UnsubscribeFromDocketAlertTool(MCPTool):
         docket = arguments["docket"]
 
         async with self.get_client() as client:
-            await client.docket_alerts.unsubscribe(docket)
+            if not await client.docket_alerts.unsubscribe(docket):
+                return {
+                    "error": f"You have no docket alert for docket {docket}."
+                }
             return {
                 "message": "Unsubscribed from docket alert for docket "
                 f"{docket}."
