@@ -13,6 +13,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
+from enum import Enum
 from typing import Any, cast
 
 import redis.asyncio as redis
@@ -32,6 +33,15 @@ from courtlistener_mcp.settings import (
 from courtlistener_mcp.tokens import TokenInfo, TokenKind
 
 logger = logging.getLogger(__name__)
+
+
+class LockState(Enum):
+    """How a ``Session.lock`` went."""
+
+    FREE = "free"  # acquired at once
+    WAITED = "waited"  # acquired after another holder let go
+    BUSY = "busy"  # still held when the wait ran out
+    UNAVAILABLE = "unavailable"  # the lock store couldn't be reached
 
 
 def json_default(obj):
@@ -109,11 +119,11 @@ class Session:
     @asynccontextmanager
     async def lock(
         self, name: str, timeout: float, wait: float
-    ) -> AsyncGenerator[bool]:
+    ) -> AsyncGenerator[LockState]:
         """Hold *name* for up to *timeout* seconds, waiting up to *wait*
-        seconds for it; yields whether the lock was acquired."""
+        seconds for it. The lock is held only for ``FREE`` and ``WAITED``."""
         raise NotImplementedError("lock must be implemented by subclass")
-        yield False
+        yield LockState.UNAVAILABLE
 
     async def _get_user_scoped(self, suffix: str) -> Any:
         raw = await self._get(f"mcp:{user_key()}:{suffix}")
@@ -274,15 +284,19 @@ class RedisSession(Session):
     @asynccontextmanager
     async def lock(
         self, name: str, timeout: float, wait: float
-    ) -> AsyncGenerator[bool]:
-        lock = self.client.lock(
-            f"mcp:lock:{name}", timeout=timeout, blocking_timeout=wait
-        )
-        acquired = False
+    ) -> AsyncGenerator[LockState]:
+        lock = self.client.lock(f"mcp:lock:{name}", timeout=timeout)
+        state = LockState.UNAVAILABLE
         with degrade_on_connection_error("lock"):
-            acquired = await lock.acquire()
+            if await lock.acquire(blocking=False):
+                state = LockState.FREE
+            elif await lock.acquire(blocking_timeout=wait):
+                state = LockState.WAITED
+            else:
+                state = LockState.BUSY
+        acquired = state in (LockState.FREE, LockState.WAITED)
         try:
-            yield acquired
+            yield state
         finally:
             if acquired:
                 with degrade_on_connection_error("unlock"):
@@ -324,17 +338,18 @@ class InMemorySession(Session):
     @asynccontextmanager
     async def lock(
         self, name: str, timeout: float, wait: float
-    ) -> AsyncGenerator[bool]:
+    ) -> AsyncGenerator[LockState]:
         lock, users = self._locks.get(name, (asyncio.Lock(), 0))
         self._locks[name] = (lock, users + 1)
         try:
+            state = LockState.WAITED if lock.locked() else LockState.FREE
             try:
                 await asyncio.wait_for(lock.acquire(), wait)
                 acquired = True
             except TimeoutError:
-                acquired = False
+                state, acquired = LockState.BUSY, False
             try:
-                yield acquired
+                yield state
             finally:
                 if acquired:
                     lock.release()

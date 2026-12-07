@@ -23,7 +23,7 @@ from mcp.server.auth.middleware.bearer_auth import (
 from mcp.server.auth.middleware.bearer_auth import (
     RequireAuthMiddleware as SDKRequireAuthMiddleware,
 )
-from mcp.server.auth.provider import RefreshToken
+from mcp.server.auth.provider import RefreshToken, TokenError
 from mcp.server.auth.provider import TokenVerifier as TokenVerifierProtocol
 from mcp.server.auth.settings import ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -40,6 +40,7 @@ from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
     REFRESH_REPLAY_SECONDS,
     REFRESH_WAIT_SECONDS,
+    RefreshPending,
     RefreshReplay,
     seal,
     unseal,
@@ -53,7 +54,7 @@ from courtlistener_mcp.metrics import (
     auth_rejections_total,
     oauth_registrations_total,
 )
-from courtlistener_mcp.session import get_session
+from courtlistener_mcp.session import LockState, get_session
 from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID, TokenKind
 
 logger = logging.getLogger(__name__)
@@ -146,26 +147,39 @@ class CourtListenerOAuthProxy(OAuthProxy):
         scopes: list[str],
     ) -> OAuthToken:
         """Refresh at most once per refresh token: a duplicate waits for the
-        refresh in flight and gets the same tokens."""
+        refresh in flight and gets the same tokens, or a retryable error if
+        that refresh failed."""
         token = refresh_token.token
-        if (issued := await self._replayed_tokens(client, token)) is not None:
+        if (
+            issued := await self._replayed_tokens(client, token, scopes)
+        ) is not None:
             return issued
         key = _hash_token(token)
         async with get_session().lock(
             f"refresh:{key}", REFRESH_LOCK_SECONDS, REFRESH_WAIT_SECONDS
-        ):
+        ) as state:
+            if state is LockState.BUSY:
+                raise RefreshPending("a refresh with this token is in flight")
             if (
-                issued := await self._replayed_tokens(client, token)
+                issued := await self._replayed_tokens(client, token, scopes)
             ) is not None:
                 return issued
+            if state is LockState.WAITED:
+                raise RefreshPending("a refresh with this token just failed")
             issued = await super().exchange_refresh_token(
                 client, refresh_token, scopes
             )
-            await self._refresh_replay_store.put(
-                key=key,
-                value=seal(token, client.client_id, scopes, issued),
-                ttl=REFRESH_REPLAY_SECONDS,
-            )
+            try:
+                await self._refresh_replay_store.put(
+                    key=key,
+                    value=seal(token, client.client_id, scopes, issued),
+                    ttl=REFRESH_REPLAY_SECONDS,
+                )
+            except Exception:
+                logger.exception(
+                    "Could not store the replay for a refresh (token_hash=%s)",
+                    key[:8],
+                )
             return issued
 
     async def _refresh_replay(
@@ -179,11 +193,18 @@ class CourtListenerOAuthProxy(OAuthProxy):
         return replay
 
     async def _replayed_tokens(
-        self, client: OAuthClientInformationFull, refresh_token: str
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: str,
+        scopes: list[str],
     ) -> OAuthToken | None:
         replay = await self._refresh_replay(client, refresh_token)
         if replay is None:
             return None
+        if set(scopes) != set(replay.scopes):
+            raise TokenError(
+                "invalid_scope", "Scopes differ from the original refresh"
+            )
         logger.info(
             "Answered a duplicate refresh for client=%s (token_hash=%s) "
             "with the tokens already issued",

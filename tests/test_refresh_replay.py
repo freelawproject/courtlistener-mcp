@@ -15,11 +15,13 @@ from fastmcp.server.auth.oauth_proxy.models import (
     _hash_token,
 )
 from key_value.aio.stores.memory import MemoryStore
+from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockNotOwnedError
 
+from courtlistener_mcp.auth import proxy as proxy_module
 from courtlistener_mcp.auth.proxy import (
     UPSTREAM_TIMEOUT_SECONDS,
     CourtListenerOAuthProxy,
@@ -27,10 +29,11 @@ from courtlistener_mcp.auth.proxy import (
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
     REFRESH_WAIT_SECONDS,
+    RefreshPending,
     seal,
     unseal,
 )
-from courtlistener_mcp.session import InMemorySession
+from courtlistener_mcp.session import InMemorySession, LockState
 from courtlistener_mcp.settings import settings
 from tests.helpers import redis_session
 
@@ -125,13 +128,15 @@ async def signed_in(refresh: AsyncMock) -> tuple[CourtListenerOAuthProxy, str]:
     return proxy, token
 
 
-async def refresh(proxy, token, who=None) -> OAuthToken | None:
+async def refresh(proxy, token, who=None, scopes=None) -> OAuthToken | None:
     """What the SDK's token handler does with a refresh request."""
     who = who or client()
     loaded = await proxy.load_refresh_token(who, token)
     if loaded is None:
         return None
-    return await proxy.exchange_refresh_token(who, loaded, loaded.scopes)
+    return await proxy.exchange_refresh_token(
+        who, loaded, scopes or loaded.scopes
+    )
 
 
 async def grant_alive(proxy) -> bool:
@@ -204,7 +209,7 @@ class TestDuplicateRefresh:
         assert not await grant_alive(proxy)
         proxy._revoke_upstream.assert_awaited_once()
 
-    async def test_a_failed_refresh_lets_the_duplicate_try(self):
+    async def test_a_failed_refresh_asks_the_duplicate_to_retry(self):
         cl = upstream(TimeoutError("slow"), CL_TOKENS)
         proxy, token = await signed_in(cl)
 
@@ -215,8 +220,87 @@ class TestDuplicateRefresh:
         )
 
         assert isinstance(first, TimeoutError)
-        assert isinstance(second, OAuthToken)
+        assert isinstance(second, RefreshPending)
+        assert cl.await_count == 1
+        assert isinstance(await refresh(proxy, token), OAuthToken)
         assert cl.await_count == 2
+
+    async def test_a_duplicate_that_waits_too_long_asks_to_retry(
+        self, memory_session, monkeypatch
+    ):
+        cl = upstream(CL_TOKENS)
+        proxy, token = await signed_in(cl)
+        monkeypatch.setattr(proxy_module, "REFRESH_WAIT_SECONDS", 0.01)
+
+        async with memory_session.lock(f"refresh:{_hash_token(token)}", 60, 1):
+            with pytest.raises(RefreshPending):
+                await refresh(proxy, token)
+
+        assert cl.await_count == 0
+
+    async def test_without_the_lock_store_the_refresh_goes_ahead(
+        self, monkeypatch
+    ):
+        @asynccontextmanager
+        async def unavailable(*args):
+            yield LockState.UNAVAILABLE
+
+        cl = upstream(CL_TOKENS)
+        proxy, token = await signed_in(cl)
+        monkeypatch.setattr(
+            proxy_module,
+            "get_session",
+            lambda: MagicMock(lock=unavailable),
+        )
+
+        assert isinstance(await refresh(proxy, token), OAuthToken)
+        assert cl.await_count == 1
+
+    async def test_a_failed_replay_write_still_returns_the_tokens(
+        self, caplog
+    ):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        proxy._refresh_replay_store.put = AsyncMock(
+            side_effect=RuntimeError("store down")
+        )
+
+        issued = await refresh(proxy, token)
+
+        assert issued is not None
+        assert issued.access_token
+        assert "Could not store the replay" in caplog.text
+
+    async def test_a_replay_counts_down_the_lifetime(self, monkeypatch):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        first = await refresh(proxy, token)
+        assert first is not None and first.expires_in is not None
+
+        later = time.time() + 30
+        monkeypatch.setattr(
+            "courtlistener_mcp.auth.refresh.time.time", lambda: later
+        )
+        second = await refresh(proxy, token)
+
+        assert second is not None and second.expires_in is not None
+        assert (
+            first.expires_in - 31 <= second.expires_in <= first.expires_in - 29
+        )
+        assert second.access_token == first.access_token
+
+    async def test_a_replay_with_other_scopes_is_refused(self):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        await refresh(proxy, token)
+
+        with pytest.raises(TokenError) as raised:
+            await refresh(proxy, token, scopes=["api"])
+
+        assert raised.value.error == "invalid_scope"
+
+    async def test_a_replay_ignores_scope_order(self):
+        proxy, token = await signed_in(upstream(CL_TOKENS))
+        first = await refresh(proxy, token)
+
+        assert await refresh(proxy, token, scopes=SCOPES[::-1]) == first
 
 
 class TestTimings:
@@ -229,8 +313,13 @@ class TestTimings:
             await client.aclose()
 
     def test_a_duplicate_outlasts_an_upstream_refresh(self):
-        assert REFRESH_WAIT_SECONDS > UPSTREAM_TIMEOUT_SECONDS
-        assert REFRESH_LOCK_SECONDS > REFRESH_WAIT_SECONDS
+        load_balancer_idle_timeout = 60
+        assert (
+            UPSTREAM_TIMEOUT_SECONDS
+            < REFRESH_WAIT_SECONDS
+            < load_balancer_idle_timeout
+            < REFRESH_LOCK_SECONDS
+        )
 
 
 class TestSealedReplay:
@@ -264,17 +353,18 @@ class TestSessionLock:
         order = []
 
         async def hold(name):
-            async with session.lock("x", 60, 5) as acquired:
-                assert acquired
-                order.append(f"{name} in")
+            async with session.lock("x", 60, 5) as state:
+                order.append((name, state))
                 await asyncio.sleep(0.02)
-                order.append(f"{name} out")
+                order.append((name, "out"))
 
         await asyncio.gather(hold("a"), hold("b"))
 
         assert order in (
-            ["a in", "a out", "b in", "b out"],
-            ["b in", "b out", "a in", "a out"],
+            [("a", LockState.FREE), ("a", "out")]
+            + [("b", LockState.WAITED), ("b", "out")],
+            [("b", LockState.FREE), ("b", "out")]
+            + [("a", LockState.WAITED), ("a", "out")],
         )
         assert session._locks == {}
 
@@ -282,23 +372,34 @@ class TestSessionLock:
         session = InMemorySession()
         async with (
             session.lock("x", 60, 5),
-            session.lock("x", 60, 0.01) as acquired,
+            session.lock("x", 60, 0.01) as state,
         ):
-            assert not acquired
+            assert state is LockState.BUSY
 
-    async def test_redis_lock_acquires_and_releases(self):
+    @pytest.mark.parametrize(
+        ("results", "state", "released"),
+        [
+            ([True], LockState.FREE, True),
+            ([False, True], LockState.WAITED, True),
+            ([False, False], LockState.BUSY, False),
+        ],
+    )
+    async def test_redis_lock(self, results, state, released):
         lock = MagicMock(
-            acquire=AsyncMock(return_value=True), release=AsyncMock()
+            acquire=AsyncMock(side_effect=results), release=AsyncMock()
         )
         session = redis_session(lock=MagicMock(return_value=lock))
 
-        async with session.lock("x", 60, 45) as acquired:
-            assert acquired
+        async with session.lock("x", 60, 45) as got:
+            assert got is state
 
-        session.client.lock.assert_called_once_with(
-            "mcp:lock:x", timeout=60, blocking_timeout=45
-        )
-        lock.release.assert_awaited_once()
+        session.client.lock.assert_called_once_with("mcp:lock:x", timeout=60)
+        assert lock.acquire.await_args_list[0].kwargs == {"blocking": False}
+        if len(results) > 1:
+            assert lock.acquire.await_args_list[1].kwargs == {
+                "blocking_timeout": 45
+            }
+        assert lock.release.await_count == (1 if released else 0)
 
     async def test_redis_down_proceeds_without_the_lock(self):
         lock = MagicMock(
@@ -307,8 +408,8 @@ class TestSessionLock:
         )
         session = redis_session(lock=MagicMock(return_value=lock))
 
-        async with session.lock("x", 60, 45) as acquired:
-            assert not acquired
+        async with session.lock("x", 60, 45) as state:
+            assert state is LockState.UNAVAILABLE
 
         lock.release.assert_not_awaited()
 
@@ -319,5 +420,5 @@ class TestSessionLock:
         )
         session = redis_session(lock=MagicMock(return_value=lock))
 
-        async with session.lock("x", 60, 45) as acquired:
-            assert acquired
+        async with session.lock("x", 60, 45) as state:
+            assert state is LockState.FREE
