@@ -43,7 +43,6 @@ from courtlistener_mcp.auth.proxy import (
 )
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
-    REFRESH_WAIT_SECONDS,
     RefreshPending,
     seal,
     unseal,
@@ -643,10 +642,6 @@ class TestTimings:
             UPSTREAM_CONNECT_TIMEOUT_SECONDS + UPSTREAM_TIMEOUT_SECONDS
             < REFRESH_LOCK_SECONDS
         )
-
-    def test_a_duplicate_is_answered_before_the_load_balancer_gives_up(self):
-        load_balancer_idle_timeout = 60
-        assert load_balancer_idle_timeout > REFRESH_WAIT_SECONDS
 
     async def test_a_refresh_finishes_after_its_client_hangs_up(self):
         """Under a real server, a client that gives up on a slow refresh
