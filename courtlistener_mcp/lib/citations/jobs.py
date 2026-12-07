@@ -1,16 +1,22 @@
-"""The state of a citation analysis, kept between verification batches."""
+"""The state of a citation analysis, kept between verification batches,
+and the sending of each batch to the citation-lookup API."""
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from eyecite.models import FullCaseCitation
+from courtlistener import AsyncCourtListener
+from courtlistener.exceptions import CourtListenerAPIError
 
-from courtlistener_mcp.lib.citation_matching import (
+from courtlistener_mcp.lib.citations.extraction import (
+    Resolutions,
     canonical_key,
     citation_type_label,
     input_case_name,
+    is_slip_key,
+    split_resolutions,
 )
 
 # Delimiter used between citations in the compact string sent to the
@@ -32,12 +38,8 @@ def summarize_cluster(cluster: dict) -> dict:
     return {
         "cluster_id": cluster.get("id"),
         "case_name": cluster.get("case_name"),
-        "case_name_short": cluster.get("case_name_short"),
         "date_filed": cluster.get("date_filed"),
         "citation_count": cluster.get("citation_count"),
-        "precedential_status": cluster.get("precedential_status"),
-        "absolute_url": cluster.get("absolute_url"),
-        "docket_id": cluster.get("docket"),
         "citations": [
             f"{c['volume']} {c['reporter']} {c['page']}"
             for c in cluster.get("citations", [])
@@ -56,6 +58,14 @@ def unresolvable_result(key: str, error_message: str) -> dict:
     }
 
 
+def slip_reason(name: str | None) -> str:
+    """Why a slip opinion cited without a page is unresolvable."""
+    reason = "Slip opinion citation without page number"
+    if name:
+        reason += "; search for it by name_in_text"
+    return reason
+
+
 @dataclass
 class CitationJob:
     """A citation analysis: what was found and how far verification got.
@@ -66,8 +76,8 @@ class CitationJob:
     (``volume reporter page``):
 
     * ``unique_citations``: the case citations to verify, in text order.
-    * ``resource_refs``: how often each is referenced in the text
-      (``ref_count``) and by which citation types (``ref_breakdown``).
+    * ``resource_refs``: how often each is referenced in the text, by
+      citation type (``{"full": 1, "short": 3}``).
     * ``input_case_names``: the case name the text gives, when it has one.
     * ``verified``: the summarized citation-lookup result for each
       citation verified so far.
@@ -75,49 +85,40 @@ class CitationJob:
     """
 
     unique_citations: list[str] = field(default_factory=list)
-    resource_refs: dict[str, dict] = field(default_factory=dict)
+    resource_refs: dict[str, dict[str, int]] = field(default_factory=dict)
     input_case_names: dict[str, str] = field(default_factory=dict)
     verified: dict[str, dict] = field(default_factory=dict)
     pending: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_resolutions(cls, resolutions: Any) -> CitationJob:
+    def from_resolutions(cls, resolutions: Resolutions) -> CitationJob:
         """Start a job from eyecite's resolved citations.
 
-        Slip opinion citations without a page number (keys like
-        ``"586 U. S. None"``) can't be resolved by the API, so they are
-        marked unresolvable up front instead of being sent.
+        Eyecite can resolve one citation string to several resources
+        (e.g. when the text gives it different case names); their
+        references are added together. Slip opinion citations without a
+        page number (keys like ``"586 U. S. None, Smith v. Jones"``) are
+        kept apart by case name, and can't be resolved by the API, so
+        they are marked unresolvable up front instead of being sent.
         """
         job = cls()
-        seen: set[str] = set()
-        for resource, cite_list in resolutions.items():
-            primary = getattr(resource, "citation", None)
-            if not isinstance(primary, FullCaseCitation):
-                continue
+        refs: dict[str, Counter[str]] = {}
+        for primary, cite_list in split_resolutions(resolutions)[0]:
             key = canonical_key(primary)
-            counts: dict[str, int] = {}
-            for c in cite_list:
-                label = citation_type_label(c)
-                counts[label] = counts.get(label, 0) + 1
-            job.resource_refs[key] = {
-                "ref_count": sum(counts.values()),
-                "ref_breakdown": ", ".join(
-                    f"{v} {k}" for k, v in counts.items()
-                ),
-            }
-            if key in seen:
-                continue
-            seen.add(key)
-            job.unique_citations.append(key)
-            name = input_case_name(primary)
-            if name:
-                job.input_case_names[key] = name
-            if key.endswith(" None"):
-                job.verified[key] = unresolvable_result(
-                    key, "Slip opinion citation without page number"
-                )
-            else:
-                job.pending.append(key)
+            if key not in refs:
+                refs[key] = Counter()
+                job.unique_citations.append(key)
+                name = input_case_name(primary)
+                if name:
+                    job.input_case_names[key] = name
+                if is_slip_key(key):
+                    job.verified[key] = unresolvable_result(
+                        key, slip_reason(name)
+                    )
+                else:
+                    job.pending.append(key)
+            refs[key].update(citation_type_label(c) for c in cite_list)
+        job.resource_refs = {key: dict(c) for key, c in refs.items()}
         return job
 
     @classmethod
@@ -137,51 +138,68 @@ class CitationJob:
         """The pending citations to send in the next API request."""
         return self.pending[:MAX_CITATIONS_PER_REQUEST]
 
-    def references(self, key: str) -> tuple[int, str]:
-        """How often *key* is referenced in the text, and as what."""
-        refs = self.resource_refs.get(key, {})
-        return refs.get("ref_count", 1), refs.get("ref_breakdown", "")
+    def references(self, key: str) -> dict[str, int]:
+        """How often *key* is referenced in the text, by citation type."""
+        return self.resource_refs.get(key, {})
+
+    async def verify_next_batch(
+        self, client: AsyncCourtListener, *, retry_on_rate_limit: bool = False
+    ) -> Any:
+        """Send the next batch to the citation-lookup API and record the
+        results.
+
+        Returns the rate-limit detail when the API throttled the whole
+        request (the batch stays pending), otherwise None.
+        """
+        batch = self.next_batch()
+        if not batch:
+            return None
+        try:
+            results = await client.citation_lookup.lookup_text(
+                build_compact_string(batch),
+                retry_on_rate_limit=retry_on_rate_limit,
+            )
+        except CourtListenerAPIError as e:
+            if e.status_code != 429:
+                raise
+            return e.detail
+        self.record_results(results, batch)
+        return None
 
     def record_results(self, results: list[dict], batch: list[str]) -> None:
         """Record the API's results for *batch*.
 
         Each API result is matched back to the batch citation it belongs
-        to by comparing the citation text. Results with status 429 are
-        left in pending for later retry.
+        to by its citation text, exactly or ignoring case and surrounding
+        whitespace. Results with status 429 are left in pending for
+        later retry.
 
         After processing all results, any batch citations that received
         no API result at all are marked as unresolvable and removed from
         pending. Without this sweep, citations the API doesn't recognize
-        (e.g. slip opinion cites like "586 U. S. None") would stay in
+        (e.g. slip opinion cites like "586 U. S. ___") would stay in
         pending forever, causing resume_citation_analysis to loop
         infinitely.
         """
-        rate_limited_keys: set[str] = set()
+        exact = set(batch)
+        normalized: dict[str, str] = {}
+        for key in batch:
+            normalized.setdefault(key.strip().lower(), key)
+        rate_limited: set[str] = set()
 
         for result in results:
             citation_text = result.get("citation", "")
-            status = result.get("status")
-
-            # Match this result to a batch citation
-            matched_key = None
-            if citation_text in batch:
-                matched_key = citation_text
+            if citation_text in exact:
+                key = citation_text
             else:
-                normalized = citation_text.strip().lower()
-                for key in batch:
-                    if key.strip().lower() == normalized:
-                        matched_key = key
-                        break
-
-            if matched_key is None:
+                key = normalized.get(citation_text.strip().lower())
+            if key is None:
                 continue
-
+            status = result.get("status")
             if status == 429:
-                # Rate-limited — leave in pending for retry
-                rate_limited_keys.add(matched_key)
+                rate_limited.add(key)
                 continue
-
-            self.verified[matched_key] = {
+            self.verified[key] = {
                 "status": status,
                 "citation": citation_text,
                 "clusters": [
@@ -190,17 +208,12 @@ class CitationJob:
                 ],
                 "error_message": result.get("error_message"),
             }
-            if matched_key in self.pending:
-                self.pending.remove(matched_key)
 
-        # Sweep: mark batch citations that got no API result as
-        # unresolvable. Only skip citations that were explicitly
-        # rate-limited (429), since those should genuinely be retried.
         for key in batch:
-            if key in self.verified or key in rate_limited_keys:
-                continue
-            self.verified[key] = unresolvable_result(
-                key, "No result returned by API"
-            )
-            if key in self.pending:
-                self.pending.remove(key)
+            if key not in self.verified and key not in rate_limited:
+                self.verified[key] = unresolvable_result(
+                    key, "No result returned by API"
+                )
+        self.pending = [
+            key for key in self.pending if key not in self.verified
+        ]

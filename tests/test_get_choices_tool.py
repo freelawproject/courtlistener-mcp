@@ -12,8 +12,10 @@ from fastmcp.exceptions import ToolError
 
 from courtlistener_mcp.lib.schema import (
     LONG_CHOICE_FIELDS,
+    endpoint_model,
     is_long_choice_field,
     long_choices,
+    prepare_choices_str,
 )
 from courtlistener_mcp.tools import MCP_TOOLS
 
@@ -52,11 +54,7 @@ class TestLongChoiceCuration:
     def test_curated_entries_exist_and_are_long(self):
         for field_name, endpoint_ids in LONG_CHOICE_FIELDS.items():
             for endpoint_id in endpoint_ids:
-                model = next(
-                    m
-                    for m in ENDPOINTS.values()
-                    if m.endpoint_id == endpoint_id
-                )
+                model = endpoint_model(endpoint_id)
                 extra = model.model_fields[field_name].json_schema_extra
                 assert len(extra["choices"]) > LONG_CHOICE_THRESHOLD, (
                     f"{endpoint_id}.{field_name} no longer needs get_choices"
@@ -68,9 +66,7 @@ class TestLongChoiceCuration:
             value_sets = {
                 frozenset(
                     c["value"]
-                    for c in next(
-                        m for m in ENDPOINTS.values() if m.endpoint_id == eid
-                    )
+                    for c in endpoint_model(eid)
                     .model_fields[field_name]
                     .json_schema_extra["choices"]
                 )
@@ -95,7 +91,6 @@ class TestGetChoices:
             in schema["properties"]["field_name"]["description"]
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("field_name", sorted(LONG_CHOICE_FIELDS))
     async def test_returns_the_full_list(self, field_name):
         result = await MCP_TOOLS["get_choices"].call(
@@ -105,7 +100,6 @@ class TestGetChoices:
         assert len(result["choices"]) > LONG_CHOICE_THRESHOLD
         assert {"value", "display_name"} <= set(result["choices"][0])
 
-    @pytest.mark.asyncio
     async def test_court_includes_scotus(self):
         result = await MCP_TOOLS["get_choices"].call({"field_name": "court"})
         assert "scotus" in {c["value"] for c in result["choices"]}
@@ -135,7 +129,6 @@ class TestSchemasEnumerateInline:
         assert 'field_name="court"' in desc
         assert "endpoint_id" not in desc
 
-    @pytest.mark.asyncio
     async def test_short_lists_are_enumerated_in_full(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "clusters"}
@@ -144,7 +137,16 @@ class TestSchemasEnumerateInline:
         assert "Valid choices:" in desc
         assert "get_choices" not in desc
 
-    @pytest.mark.asyncio
+    def test_short_lists_are_compact_json(self):
+        choices = [
+            {"value": "a", "display_name": "Ä"},
+            {"value": "b", "display_name": "B"},
+        ]
+        assert prepare_choices_str(choices) == (
+            'Valid choices:\n\n[{"value":"a","display_name":"Ä"},'
+            '{"value":"b","display_name":"B"}]'
+        )
+
     async def test_fields_lists_are_never_truncated(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "dockets"}
@@ -152,9 +154,8 @@ class TestSchemasEnumerateInline:
         desc = schema["properties"]["fields"]["description"]
         assert "Valid choices:" in desc
         assert "get_choices" not in desc
-        assert '"value": "docket_number_core"' in desc
+        assert '"value":"docket_number_core"' in desc
 
-    @pytest.mark.asyncio
     async def test_long_lists_in_endpoint_schemas_point_at_get_choices(self):
         schema = await MCP_TOOLS["get_endpoint_schema"].call(
             {"endpoint_id": "dockets"}

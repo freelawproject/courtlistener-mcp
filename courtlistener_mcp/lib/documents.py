@@ -3,21 +3,40 @@ it in chunks, and searching it for snippets."""
 
 import math
 import re
+from dataclasses import dataclass
 
 from courtlistener import AsyncCourtListener
+from courtlistener.exceptions import CourtListenerAPIError
 
+from courtlistener_mcp.lib.opinions import (
+    describe_opinions,
+    resolve_cluster_opinions,
+)
 from courtlistener_mcp.session import get_session
+
+OPINION_TEXT_FIELDS = [
+    "html_with_citations",
+    "xml_harvard",
+    "xml_scan",
+    "html_columbia",
+    "html_lawbox",
+    "html_anon_2020",
+    "html",
+    "plain_text",
+]
+
+DOCUMENT_TEXT_FIELDS = {
+    "opinion": ("opinions", OPINION_TEXT_FIELDS),
+    "recap_document": ("recap_documents", ["plain_text"]),
+}
 
 
 async def fetch_document_text(
     document_type: str, document_id: int, client: AsyncCourtListener
-) -> str | None:
-    """Return full document text, fetching from the API on cache miss."""
-    document_types = {
-        "opinion": ("opinions", "html_with_citations"),
-        "recap_document": ("recap_documents", "plain_text"),
-    }
-    if document_type not in document_types:
+) -> tuple[str, str] | None:
+    """Return ``(text, text_source)`` from the first non-empty text field,
+    fetching from the API on cache miss; None if every field is empty."""
+    if document_type not in DOCUMENT_TEXT_FIELDS:
         raise ValueError(f"Unknown document_type: {document_type!r}")
 
     session = get_session()
@@ -25,16 +44,78 @@ async def fetch_document_text(
     if cached is not None:
         return cached
 
-    resource_name, field = document_types[document_type]
-    item = await getattr(client, resource_name).get(
-        document_id, fields=[field]
+    resource_name, fields = DOCUMENT_TEXT_FIELDS[document_type]
+    resource = getattr(client, resource_name)
+    preferred, *fallbacks = fields
+    for batch in ([preferred], fallbacks):
+        if not batch:
+            break
+        item = await resource.get(document_id, fields=batch)
+        for field in batch:
+            if text := item.get(field):
+                await session.store_document(
+                    document_type, document_id, text, field
+                )
+                return text, field
+    return None
+
+
+@dataclass
+class OpinionText:
+    """An opinion's text and the field it came from. ``cluster_opinions``
+    lists its cluster's opinions, main first, when it was fetched by
+    cluster id."""
+
+    text: str
+    text_source: str
+    opinion_id: int
+    cluster_opinions: list[dict]
+
+
+async def fetch_opinion_text(
+    client: AsyncCourtListener,
+    *,
+    opinion_id: int | None = None,
+    cluster_id: int | None = None,
+) -> OpinionText:
+    """Fetch an opinion's text by its id, or a cluster's main opinion's
+    by the cluster's id.
+
+    Raises ValueError when the opinion has no text.
+    """
+    cluster_opinions: list[dict] = []
+    if cluster_id is not None:
+        cluster_opinions = await resolve_cluster_opinions(cluster_id, client)
+        opinion_id = cluster_opinions[0]["id"]
+    if opinion_id is None:
+        raise ValueError("Provide opinion_id or cluster_id.")
+
+    fetched = await fetch_document_text("opinion", opinion_id, client)
+    if fetched:
+        text, text_source = fetched
+        return OpinionText(text, text_source, opinion_id, cluster_opinions)
+    if cluster_id is None:
+        raise ValueError(
+            "Text not available for opinion ID. If this id came from a "
+            "search result it may be a cluster_id, which is a separate "
+            "id-space; pass it as cluster_id instead."
+        )
+    message = (
+        f"Text not available for opinion {opinion_id} of cluster {cluster_id}."
     )
-    text = item.get(field) or ""
+    if len(cluster_opinions) > 1:
+        others = describe_opinions(cluster_opinions[1:])
+        message += f" Its other opinions: {others}."
+    raise ValueError(message)
 
-    if text:
-        await session.store_document(document_type, document_id, text)
 
-    return text or None
+def document_not_found(document_type: str, document_id: int) -> str:
+    """The error a document tool reports for a document CourtListener
+    doesn't have."""
+    label = {"recap_document": "RECAP document"}.get(
+        document_type, document_type
+    )
+    return f"No {label} found with id {document_id}."
 
 
 DEFAULT_CHUNK_SIZE = 8000
@@ -125,24 +206,28 @@ async def search_document_text(
     snippet_size: int,
     client: AsyncCourtListener,
 ) -> dict:
-    """Search one document's text, reporting a failure in an ``error``
-    field instead of raising, so one bad document doesn't sink a batch."""
+    """Search one document's text, reporting a missing document in an
+    ``error`` field instead of raising, so it doesn't sink a batch."""
     # "opinion" -> "opinion_id", "recap_document" -> "recap_document_id"
     result: dict = {f"{document_type}_id": document_id, "query": query}
 
     try:
-        text = await fetch_document_text(document_type, document_id, client)
-    except Exception as exc:
-        result["error"] = str(exc)
+        fetched = await fetch_document_text(document_type, document_id, client)
+    except CourtListenerAPIError as exc:
+        if exc.status_code != 404:
+            raise
+        result["error"] = document_not_found(document_type, document_id)
         return result
 
-    if not text:
+    if fetched is None:
         result["error"] = "No text is available for this document."
         return result
 
+    text, text_source = fetched
     match_count, snippets = find_snippets(text, query, snippet_size)
     result.update(
         {
+            "text_source": text_source,
             "total_chars": len(text),
             "match_count": match_count,
             "shown": len(snippets),

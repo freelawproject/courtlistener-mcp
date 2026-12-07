@@ -3,16 +3,14 @@ from __future__ import annotations
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.exceptions import SessionDataNotFoundError
-from courtlistener_mcp.lib.citation_analysis import resume_analysis
+from courtlistener_mcp.lib.citations.analysis import resume_analysis
 from courtlistener_mcp.tools.base import MCPTool
 
 
 class ResumeCitationAnalysisTool(MCPTool):
-    """Resume verifying citations from a previous analysis.
-
-    Use this after analyze_citations returns with pending citations
-    due to rate limiting (more than 250 unique case citations).
-    Takes the job_id and verifies the next batch.
+    """Verify the next batch of an analysis with pending citations, using
+    the job_id from analyze_citations. Returns progress counts, notes
+    and the cases this call verified.
     """
 
     name: str = "resume_citation_analysis"
@@ -52,7 +50,7 @@ class ResumeCitationAnalysisTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         job_id = arguments["job_id"]
         wait = bool(arguments.get("wait", False))
         async with self.get_client() as client:

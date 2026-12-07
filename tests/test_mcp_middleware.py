@@ -5,64 +5,50 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastmcp.exceptions import ToolError
-from fastmcp.server.auth.auth import AccessToken
 
 from courtlistener_mcp.server.middleware import WikiToolAccess
 from courtlistener_mcp.tokens import NO_CLIENT_ID, UNKNOWN_CLIENT_ID, TokenKind
-
-
-def access_token(scopes=("api",), kind=TokenKind.OAUTH, client_id="c"):
-    return AccessToken(
-        token="t",
-        client_id=client_id,
-        scopes=list(scopes),
-        claims={"token_kind": kind},
-    )
+from tests.helpers import access_token
 
 
 class TestWikiToolAccess:
-    @staticmethod
-    def as_session(monkeypatch, token):
-        monkeypatch.setattr(
-            "courtlistener_mcp.server.middleware.get_access_token",
-            lambda: token,
-        )
-
-    @pytest.mark.parametrize("excluded", [set(), {"chatgpt"}])
-    def test_an_oauth_session_with_an_unknown_client_is_excluded(
-        self, monkeypatch, excluded
-    ):
-        """Until its id is known, a session could be a blocked client
-        caching its tool list, so it doesn't get the wiki tools."""
-        self.as_session(monkeypatch, access_token(client_id=UNKNOWN_CLIENT_ID))
-        assert WikiToolAccess(excluded).is_excluded()
-
-    @pytest.mark.parametrize("client_id", [NO_CLIENT_ID, UNKNOWN_CLIENT_ID])
-    def test_an_api_token_session_is_never_excluded(
-        self, monkeypatch, client_id
-    ):
-        self.as_session(
-            monkeypatch,
-            access_token(["api"], kind=TokenKind.API, client_id=client_id),
-        )
-        assert not WikiToolAccess({client_id}).is_excluded()
-
     @pytest.fixture
-    def client(self, monkeypatch):
-        def use(client_id):
-            token = (
-                None
-                if client_id is None
-                else access_token(client_id=client_id)
-            )
+    def as_session(self, monkeypatch):
+        def as_session(token):
             monkeypatch.setattr(
                 "courtlistener_mcp.server.middleware.get_access_token",
                 lambda: token,
             )
 
-        return use
+        return as_session
 
-    @pytest.mark.asyncio
+    @pytest.fixture
+    def client(self, as_session):
+        def client(client_id):
+            as_session(
+                None
+                if client_id is None
+                else access_token(client_id=client_id)
+            )
+
+        return client
+
+    @pytest.mark.parametrize("excluded", [set(), {"chatgpt"}])
+    def test_an_oauth_session_with_an_unknown_client_is_excluded(
+        self, client, excluded
+    ):
+        """Until its id is known, a session could be a blocked client
+        caching its tool list, so it doesn't get the wiki tools."""
+        client(UNKNOWN_CLIENT_ID)
+        assert WikiToolAccess(excluded).is_excluded()
+
+    @pytest.mark.parametrize("client_id", [NO_CLIENT_ID, UNKNOWN_CLIENT_ID])
+    def test_an_api_token_session_is_never_excluded(
+        self, as_session, client_id
+    ):
+        as_session(access_token(TokenKind.API, client_id=client_id))
+        assert not WikiToolAccess({client_id}).is_excluded()
+
     async def test_hides_the_wiki_tools_from_an_excluded_client(self, client):
         client("chatgpt")
         tools = [
@@ -74,7 +60,6 @@ class TestWikiToolAccess:
         )
         assert [tool.name for tool in listed] == ["search"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("client_id", ["claude", None])
     async def test_lists_them_for_everyone_else(self, client, client_id):
         client(client_id)
@@ -84,7 +69,6 @@ class TestWikiToolAccess:
         )
         assert listed == tools
 
-    @pytest.mark.asyncio
     async def test_refuses_an_excluded_clients_wiki_call(self, client):
         client("chatgpt")
         context = SimpleNamespace(message=SimpleNamespace(name="wiki_search"))
@@ -93,7 +77,6 @@ class TestWikiToolAccess:
             await WikiToolAccess({"chatgpt"}).on_call_tool(context, call_next)
         call_next.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_lets_its_other_calls_through(self, client):
         client("chatgpt")
         context = SimpleNamespace(message=SimpleNamespace(name="search"))

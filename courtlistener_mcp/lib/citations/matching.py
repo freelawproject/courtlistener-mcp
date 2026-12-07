@@ -1,4 +1,4 @@
-"""Identify citations and compare their case names with
+"""Compare the case names citations give in the text with
 CourtListener's."""
 
 from __future__ import annotations
@@ -6,20 +6,10 @@ from __future__ import annotations
 import re
 from difflib import SequenceMatcher
 
-from eyecite.models import (
-    CitationBase,
-    FullCaseCitation,
-    FullCitation,
-    FullLawCitation,
-    IdCitation,
-    ShortCaseCitation,
-    SupraCitation,
-    UnknownCitation,
-)
 from eyecite.utils import DISALLOWED_NAMES
 
-# Similarity below this is flagged as a possible hallucinated citation
-# (volume+reporter+page match, but the case name does not).
+# Similarity below which the text's case name is shown next to
+# CourtListener's (volume, reporter and page match, but the name does not).
 CASE_NAME_MATCH_THRESHOLD = 0.8
 
 
@@ -115,38 +105,6 @@ def case_name_similarity(a: str | None, b: str | None) -> float:
     return max(jaccard, SequenceMatcher(None, sa, sb).ratio())
 
 
-def input_case_name(cite: FullCaseCitation) -> str | None:
-    """Extract the input case name from an eyecite FullCaseCitation.
-
-    Returns ``"Plaintiff v. Defendant"`` when both are present, otherwise
-    whichever single party name is available, or None.
-    """
-    meta = cite.metadata
-    plaintiff = getattr(meta, "plaintiff", None)
-    defendant = getattr(meta, "defendant", None)
-    if plaintiff and defendant:
-        return f"{plaintiff} v. {defendant}"
-    return plaintiff or defendant or None
-
-
-def case_name_mismatch(result: dict, input_case_name: str | None) -> bool:
-    """True if a FOUND result's cluster name diverges from the input name.
-
-    Only reports mismatches for status=200 with both an input case name
-    and a verified cluster name available.
-    """
-    if not input_case_name or result.get("status") != 200:
-        return False
-    clusters = result.get("clusters", [])
-    if not clusters:
-        return False
-    verified_name = clusters[0].get("case_name")
-    if not verified_name:
-        return False
-    similarity = case_name_similarity(input_case_name, verified_name)
-    return similarity < CASE_NAME_MATCH_THRESHOLD
-
-
 def auto_resolve_identical_clusters(
     clusters: list[dict],
 ) -> dict | None:
@@ -168,22 +126,3 @@ def auto_resolve_identical_clusters(
         return (-(c.get("citation_count") or 0), c.get("date_filed") or "")
 
     return sorted(clusters, key=sort_key)[0]
-
-
-def citation_type_label(cite: CitationBase) -> str:
-    """Human-readable label for a citation type."""
-    labels = {
-        FullCaseCitation: "full",
-        ShortCaseCitation: "short",
-        IdCitation: "id.",
-        SupraCitation: "supra",
-        FullLawCitation: "statute",
-        UnknownCitation: "unknown",
-    }
-    return labels.get(type(cite), type(cite).__name__)
-
-
-def canonical_key(cite: FullCitation) -> str:
-    """Canonical key for deduplication: 'volume reporter page'."""
-    g = cite.groups
-    return f"{g['volume']} {g['reporter']} {g['page']}"

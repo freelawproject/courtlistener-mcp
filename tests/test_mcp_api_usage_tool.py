@@ -1,13 +1,13 @@
 """Tests for the get_api_usage MCP tool."""
 
-from unittest.mock import AsyncMock, MagicMock
-
 import pytest
 
+from courtlistener_mcp.exceptions import SentryExemptToolError
 from courtlistener_mcp.tools.get_api_usage import (
     GetApiUsageTool,
     summarize_main_quota,
 )
+from tests.helpers import api_error
 
 
 def _row(scope, rate, used, limit, reset_at=None, blocked=False):
@@ -37,28 +37,14 @@ PAYLOAD = {
 }
 
 
-def _client_cm(client):
-    cm = MagicMock()
-    cm.__aenter__.return_value = client
-    cm.__aexit__.return_value = False
-    return cm
-
-
-def _tool(monkeypatch, payload=PAYLOAD):
-    client = AsyncMock()
+async def get_usage(client, payload=PAYLOAD):
     client.api_usage.get.return_value = payload
-    tool = GetApiUsageTool()
-    monkeypatch.setattr(
-        type(tool), "get_client", lambda self: _client_cm(client)
-    )
-    return tool
+    return await GetApiUsageTool().call({})
 
 
 class TestGetApiUsage:
-    pytestmark = pytest.mark.asyncio
-
-    async def test_groups_scopes_with_user_first(self, monkeypatch):
-        result = await _tool(monkeypatch).call({})
+    async def test_groups_scopes_with_user_first(self, cl_client):
+        result = await get_usage(cl_client)
 
         assert list(result["current_usage"]) == [
             "user",
@@ -71,28 +57,39 @@ class TestGetApiUsage:
         assert "main API quota" in user["description"]
         assert "ignore" in result["current_usage"]["api_usage"]["description"]
 
-    async def test_summary_reads_from_user_scope(self, monkeypatch):
-        result = await _tool(monkeypatch).call({})
+    async def test_summary_reads_from_user_scope(self, cl_client):
+        result = await get_usage(cl_client)
 
         assert result["summary"].startswith("4988 of 5000 API requests")
         assert "5000/hour" in result["summary"]
         assert "10/min" not in result["summary"]
 
-    async def test_passes_history_and_membership_through(self, monkeypatch):
-        result = await _tool(monkeypatch).call({})
+    async def test_passes_history_and_membership_through(self, cl_client):
+        result = await get_usage(cl_client)
 
         assert result["historical_usage"] == PAYLOAD["historical_usage"]
         assert result["membership"] is None
 
-    async def test_unknown_scope_is_kept(self, monkeypatch):
+    async def test_unknown_scope_is_kept(self, cl_client):
         payload = {
             **PAYLOAD,
             "current_usage": [_row("future", "1/min", 0, 1)],
         }
-        result = await _tool(monkeypatch, payload).call({})
+        result = await get_usage(cl_client, payload)
 
         assert list(result["current_usage"]) == ["future"]
         assert result["summary"].startswith("No main API quota")
+
+    async def test_rate_limit_does_not_point_at_itself(self, cl_client):
+        cl_client.api_usage.get.side_effect = api_error(
+            429, {"detail": "Request was throttled."}
+        )
+
+        with pytest.raises(SentryExemptToolError) as excinfo:
+            await GetApiUsageTool().run({})
+
+        assert "get_api_usage" not in str(excinfo.value)
+        assert "Rate limit exceeded" in str(excinfo.value)
 
 
 class TestInputSchema:

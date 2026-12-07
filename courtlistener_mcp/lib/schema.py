@@ -2,11 +2,29 @@
 properties."""
 
 import json
-from typing import cast
+from typing import Any, cast
 
-from courtlistener.models import ENDPOINTS
+from courtlistener.models import ENDPOINTS, Endpoint
 
 from courtlistener_mcp.settings import DEFAULT_NUM_RESULTS, MAX_NUM_RESULTS
+
+# The `ENDPOINTS` key (the client attribute) for each endpoint id.
+ENDPOINT_NAMES_BY_ID: dict[str, str] = {
+    endpoint.endpoint_id: name for name, endpoint in ENDPOINTS.items()
+}
+
+
+def endpoint_name(endpoint_id: str) -> str:
+    """The client attribute for *endpoint_id*, e.g. `docket_entries`."""
+    try:
+        return ENDPOINT_NAMES_BY_ID[endpoint_id]
+    except KeyError:
+        raise ValueError(f"Endpoint '{endpoint_id}' not found") from None
+
+
+def endpoint_model(endpoint_id: str) -> type[Endpoint]:
+    """The model class for *endpoint_id*."""
+    return ENDPOINTS[endpoint_name(endpoint_id)]
 
 
 def is_search_endpoint_id(endpoint_id: object) -> bool:
@@ -70,8 +88,7 @@ def is_long_choice_field(endpoint_id: str, field_name: str) -> bool:
 
 def long_choices(field_name: str) -> list[dict]:
     """The full choice list behind a `LONG_CHOICE_FIELDS` entry."""
-    endpoint_id = LONG_CHOICE_FIELDS[field_name][0]
-    model = next(m for m in ENDPOINTS.values() if m.endpoint_id == endpoint_id)
+    model = endpoint_model(LONG_CHOICE_FIELDS[field_name][0])
     extra = model.model_fields[field_name].json_schema_extra
     assert isinstance(extra, dict)  # for mypy
     return cast("list[dict]", extra["choices"])
@@ -94,7 +111,9 @@ def prepare_choices_str(
             f"Use the `get_choices` tool with "
             f'field_name="{field_name}" to see all choices.'
         )
-    return "Valid choices:\n\n" + json.dumps(choices, indent=2)
+    return "Valid choices:\n\n" + json.dumps(
+        choices, ensure_ascii=False, separators=(",", ":")
+    )
 
 
 def strip_schema_keys(node, keys):
@@ -110,7 +129,9 @@ def strip_schema_keys(node, keys):
     return node
 
 
-def prepare_filter(filter, endpoint_id: str = "", field_name: str = ""):
+def prepare_filter(
+    filter: dict[str, Any], endpoint_id: str = "", field_name: str = ""
+) -> dict[str, Any]:
     choices_str = prepare_choices_str(
         filter.get("choices"),
         endpoint_id=endpoint_id,
@@ -121,6 +142,7 @@ def prepare_filter(filter, endpoint_id: str = "", field_name: str = ""):
     ).strip()
     if "choices" in filter:
         del filter["choices"]
-    return strip_schema_keys(
-        filter, {"title", "related_class_name", "default"}
+    return cast(
+        "dict[str, Any]",
+        strip_schema_keys(filter, {"title", "related_class_name", "default"}),
     )

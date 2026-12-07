@@ -2,14 +2,13 @@
 
 import httpx
 import pytest
-from fastmcp.server.auth.auth import AccessToken
 
 from courtlistener_mcp.exceptions import WikiAPIError
 from courtlistener_mcp.lib import wiki
 from courtlistener_mcp.lib.wiki import wiki_get
+from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
-
-pytestmark = pytest.mark.asyncio
+from tests.helpers import access_token
 
 
 def serve(monkeypatch, handler, token=None):
@@ -23,15 +22,6 @@ def serve(monkeypatch, handler, token=None):
     monkeypatch.setattr(wiki, "get_access_token", lambda: token)
 
 
-def access_token(kind):
-    return AccessToken(
-        token="cl-token",
-        client_id="c",
-        scopes=["api"],
-        claims={"token_kind": kind},
-    )
-
-
 async def test_forwards_the_courtlistener_token(monkeypatch):
     seen = {}
 
@@ -40,9 +30,9 @@ async def test_forwards_the_courtlistener_token(monkeypatch):
         seen["auth"] = request.headers.get("Authorization")
         return httpx.Response(200, json={"pages": []})
 
-    serve(monkeypatch, handler, access_token(TokenKind.OAUTH))
+    serve(monkeypatch, handler, access_token(token="cl-token"))
     assert await wiki_get("pages/") == {"pages": []}
-    assert seen["url"] == f"{wiki.WIKI_BASE_URL}/api/v1/pages/"
+    assert seen["url"] == f"{settings.wiki_base_url}/api/v1/pages/"
     assert seen["auth"] == "Bearer cl-token"
 
 
@@ -88,7 +78,7 @@ async def test_rejected_token_says_to_reconnect(monkeypatch):
     serve(
         monkeypatch,
         lambda request: httpx.Response(401),
-        access_token(TokenKind.OAUTH),
+        access_token(),
     )
     with pytest.raises(WikiAPIError, match="reconnect") as excinfo:
         await wiki_get("pages/")

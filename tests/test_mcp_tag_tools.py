@@ -1,8 +1,7 @@
 """Tests for the tag MCP tools."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
-import httpx
 import pytest
 from courtlistener.exceptions import CourtListenerAPIError
 
@@ -13,8 +12,7 @@ from courtlistener_mcp.tools.remove_docket_from_tag import (
     RemoveDocketFromTagTool,
 )
 from courtlistener_mcp.tools.update_tag import UpdateTagTool
-
-pytestmark = pytest.mark.asyncio
+from tests.helpers import FakeIterator, api_error, tool_result
 
 TAG = {"id": 5, "name": "patents", "published": False}
 DOCKET_TAG = {"id": 9, "tag": 5, "docket": 123}
@@ -23,80 +21,41 @@ DUPLICATE = {
 }
 
 
-def _api_error(status_code: int, detail) -> CourtListenerAPIError:
-    response = MagicMock(spec=httpx.Response)
-    response.status_code = status_code
-    return CourtListenerAPIError(status_code, detail, response)
-
-
-def _client_cm(client):
-    cm = MagicMock()
-    cm.__aenter__.return_value = client
-    cm.__aexit__.return_value = False
-    return cm
-
-
-def _tool(monkeypatch, tool_cls, method, result):
-    """A tool whose client's *method* (``"tags.create"``) returns or
-    raises *result*."""
-    client = AsyncMock()
-    mock = AsyncMock()
-    if isinstance(result, BaseException):
-        mock.side_effect = result
-    else:
-        mock.return_value = result
-    resource, name = method.split(".")
-    setattr(getattr(client, resource), name, mock)
-    tool = tool_cls()
-    monkeypatch.setattr(
-        type(tool), "get_client", lambda self: _client_cm(client)
-    )
-    return tool, mock
-
-
 class TestCreateTag:
-    async def test_creates_the_tag(self, monkeypatch):
-        tool, create = _tool(monkeypatch, CreateTagTool, "tags.create", TAG)
+    async def test_creates_the_tag(self, cl_client):
+        cl_client.tags.create.return_value = TAG
 
-        result = await tool.call({"name": "patents", "title": "Patents"})
+        result = await CreateTagTool().call(
+            {"name": "patents", "title": "Patents"}
+        )
 
-        create.assert_awaited_once_with(
+        cl_client.tags.create.assert_awaited_once_with(
             name="patents", title="Patents", description=None, published=None
         )
         assert result == TAG
 
-    async def test_duplicate_name_returns_clean_message(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            CreateTagTool,
-            "tags.create",
-            _api_error(400, DUPLICATE),
+    async def test_duplicate_name_returns_clean_message(self, cl_client):
+        cl_client.tags.create.side_effect = api_error(400, DUPLICATE)
+
+        result = await tool_result(CreateTagTool(), {"name": "patents"})
+
+        assert result == {"error": "You already have a tag named 'patents'."}
+
+    async def test_other_400_returns_detail(self, cl_client):
+        cl_client.tags.create.side_effect = api_error(
+            400, {"name": ["Enter a valid slug."]}
         )
 
-        result = await tool.call({"name": "patents"})
+        result = await tool_result(CreateTagTool(), {"name": "patents"})
 
-        assert result == "You already have a tag named 'patents'."
+        assert result["error"].startswith("Could not create tag:")
+        assert "valid slug" in result["error"]
 
-    async def test_other_400_returns_detail(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            CreateTagTool,
-            "tags.create",
-            _api_error(400, {"name": ["Enter a valid slug."]}),
-        )
-
-        result = await tool.call({"name": "patents"})
-
-        assert result.startswith("Could not create tag:")
-        assert "valid slug" in result
-
-    async def test_server_error_still_raises(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch, CreateTagTool, "tags.create", _api_error(500, "boom")
-        )
+    async def test_server_error_still_raises(self, cl_client):
+        cl_client.tags.create.side_effect = api_error(500, "boom")
 
         with pytest.raises(CourtListenerAPIError):
-            await tool.call({"name": "patents"})
+            await CreateTagTool().call({"name": "patents"})
 
     @pytest.mark.parametrize("name", ["two words", "a/b", "x" * 51])
     async def test_schema_rejects_names_that_are_not_slugs(self, name):
@@ -111,20 +70,20 @@ class TestCreateTag:
 
 
 class TestUpdateTag:
-    async def test_passes_only_the_fields_given(self, monkeypatch):
-        tool, update = _tool(monkeypatch, UpdateTagTool, "tags.update", TAG)
+    async def test_passes_only_the_fields_given(self, cl_client):
+        await UpdateTagTool().call(
+            {"tag_id": 5, "published": True, "description": ""}
+        )
 
-        await tool.call({"tag_id": 5, "published": True, "description": ""})
+        cl_client.tags.update.assert_awaited_once_with(
+            5, published=True, description=""
+        )
 
-        update.assert_awaited_once_with(5, published=True, description="")
+    async def test_nothing_to_change(self, cl_client):
+        result = await UpdateTagTool().call({"tag_id": 5})
 
-    async def test_nothing_to_change(self, monkeypatch):
-        tool, update = _tool(monkeypatch, UpdateTagTool, "tags.update", TAG)
-
-        result = await tool.call({"tag_id": 5})
-
-        update.assert_not_awaited()
-        assert result.startswith("Nothing to change")
+        cl_client.tags.update.assert_not_awaited()
+        assert result["error"].startswith("Nothing to change")
 
     @pytest.mark.parametrize(
         "status, message",
@@ -134,71 +93,57 @@ class TestUpdateTag:
         ],
     )
     async def test_a_tag_the_user_cannot_change(
-        self, monkeypatch, status, message
+        self, cl_client, status, message
     ):
-        tool, _ = _tool(
-            monkeypatch,
-            UpdateTagTool,
-            "tags.update",
-            _api_error(status, {"detail": "…"}),
+        cl_client.tags.update.side_effect = api_error(status, {"detail": "…"})
+
+        result = await tool_result(
+            UpdateTagTool(), {"tag_id": 5, "title": "x"}
         )
 
-        result = await tool.call({"tag_id": 5, "title": "x"})
+        assert result["error"].startswith(message)
 
-        assert result.startswith(message)
+    async def test_rename_to_a_taken_name(self, cl_client):
+        cl_client.tags.update.side_effect = api_error(400, DUPLICATE)
 
-    async def test_rename_to_a_taken_name(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            UpdateTagTool,
-            "tags.update",
-            _api_error(400, DUPLICATE),
+        result = await tool_result(
+            UpdateTagTool(), {"tag_id": 5, "name": "taken"}
         )
 
-        result = await tool.call({"tag_id": 5, "name": "taken"})
+        assert result == {"error": "You already have a tag named 'taken'."}
 
-        assert result == "You already have a tag named 'taken'."
+    async def test_unique_set_400_without_a_rename(self, cl_client):
+        cl_client.tags.update.side_effect = api_error(400, DUPLICATE)
 
-    async def test_unique_set_400_without_a_rename(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            UpdateTagTool,
-            "tags.update",
-            _api_error(400, DUPLICATE),
+        result = await tool_result(
+            UpdateTagTool(), {"tag_id": 5, "title": "x"}
         )
 
-        result = await tool.call({"tag_id": 5, "title": "x"})
+        assert result["error"].startswith("Could not update tag 5:")
 
-        assert result.startswith("Could not update tag 5:")
-
-    async def test_server_error_still_raises(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch, UpdateTagTool, "tags.update", _api_error(500, "boom")
-        )
+    @pytest.mark.parametrize(
+        "error",
+        [
+            api_error(500, "boom"),
+            api_error(429, {"detail": "Request was throttled."}),
+        ],
+        ids=["500", "429"],
+    )
+    async def test_server_errors_and_rate_limits_still_raise(
+        self, cl_client, error
+    ):
+        cl_client.tags.update.side_effect = error
 
         with pytest.raises(CourtListenerAPIError):
-            await tool.call({"tag_id": 5, "title": "x"})
-
-    async def test_rate_limit_still_raises(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            UpdateTagTool,
-            "tags.update",
-            _api_error(429, {"detail": "Request was throttled."}),
-        )
-
-        with pytest.raises(CourtListenerAPIError):
-            await tool.call({"tag_id": 5, "title": "x"})
+            await UpdateTagTool().call({"tag_id": 5, "title": "x"})
 
 
 class TestDeleteTag:
-    async def test_deletes_the_tag(self, monkeypatch):
-        tool, delete = _tool(monkeypatch, DeleteTagTool, "tags.delete", None)
+    async def test_deletes_the_tag(self, cl_client):
+        result = await DeleteTagTool().call({"tag_id": 5})
 
-        result = await tool.call({"tag_id": 5})
-
-        delete.assert_awaited_once_with(5)
-        assert result == "Deleted tag 5."
+        cl_client.tags.delete.assert_awaited_once_with(5)
+        assert result == {"message": "Deleted tag 5."}
 
     @pytest.mark.parametrize(
         "status, message",
@@ -208,46 +153,43 @@ class TestDeleteTag:
         ],
     )
     async def test_a_tag_the_user_cannot_delete(
-        self, monkeypatch, status, message
+        self, cl_client, status, message
     ):
-        tool, _ = _tool(
-            monkeypatch,
-            DeleteTagTool,
-            "tags.delete",
-            _api_error(status, {"detail": "…"}),
-        )
+        cl_client.tags.delete.side_effect = api_error(status, {"detail": "…"})
 
-        assert (await tool.call({"tag_id": 5})).startswith(message)
+        result = await tool_result(DeleteTagTool(), {"tag_id": 5})
 
-    async def test_server_error_still_raises(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch, DeleteTagTool, "tags.delete", _api_error(500, "boom")
-        )
+        assert result["error"].startswith(message)
+
+    async def test_server_error_still_raises(self, cl_client):
+        cl_client.tags.delete.side_effect = api_error(500, "boom")
 
         with pytest.raises(CourtListenerAPIError):
-            await tool.call({"tag_id": 5})
+            await DeleteTagTool().call({"tag_id": 5})
 
 
 class TestAddDocketToTag:
-    async def test_adds_the_docket(self, monkeypatch):
-        tool, create = _tool(
-            monkeypatch, AddDocketToTagTool, "docket_tags.create", DOCKET_TAG
+    async def test_adds_the_docket(self, cl_client):
+        cl_client.docket_tags.create.return_value = DOCKET_TAG
+
+        result = await AddDocketToTagTool().call(
+            {"tag_id": 5, "docket_id": 123}
         )
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
-
-        create.assert_awaited_once_with(5, 123)
+        cl_client.docket_tags.create.assert_awaited_once_with(5, 123)
         assert result == DOCKET_TAG
 
     @pytest.mark.parametrize(
-        "detail, message",
+        "detail, key, message",
         [
             (
                 {"tag": ['Invalid pk "5" - object does not exist.']},
+                "error",
                 "You have no tag with id 5.",
             ),
             (
                 {"docket": ['Invalid pk "123" - object does not exist.']},
+                "error",
                 "No docket found with id 123.",
             ),
             (
@@ -256,85 +198,89 @@ class TestAddDocketToTag:
                         "The fields docket, tag must make a unique set."
                     ]
                 },
+                "message",
                 "Docket 123 is already in tag 5.",
             ),
-            ("Bad request", "Could not add docket 123 to tag 5: Bad request"),
+            (
+                "Bad request",
+                "error",
+                "Could not add docket 123 to tag 5: Bad request",
+            ),
         ],
     )
     async def test_400s_return_clean_messages(
-        self, monkeypatch, detail, message
+        self, cl_client, detail, key, message
     ):
-        tool, _ = _tool(
-            monkeypatch,
-            AddDocketToTagTool,
-            "docket_tags.create",
-            _api_error(400, detail),
+        cl_client.docket_tags.create.side_effect = api_error(400, detail)
+
+        result = await tool_result(
+            AddDocketToTagTool(), {"tag_id": 5, "docket_id": 123}
         )
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
+        assert list(result) == [key]
+        assert result[key].startswith(message)
 
-        assert result.startswith(message)
-
-    async def test_server_error_still_raises(self, monkeypatch):
-        tool, _ = _tool(
-            monkeypatch,
-            AddDocketToTagTool,
-            "docket_tags.create",
-            _api_error(503, "down"),
-        )
+    async def test_server_error_still_raises(self, cl_client):
+        cl_client.docket_tags.create.side_effect = api_error(503, "down")
 
         with pytest.raises(CourtListenerAPIError):
-            await tool.call({"tag_id": 5, "docket_id": 123})
-
-
-async def _aiter(items):
-    for item in items:
-        yield item
-
-
-def _remove_tool(monkeypatch, docket_tags=(DOCKET_TAG,), delete=None):
-    client = AsyncMock()
-    client.docket_tags.list = MagicMock(
-        side_effect=lambda **kwargs: _aiter(docket_tags)
-    )
-    if isinstance(delete, BaseException):
-        client.docket_tags.delete.side_effect = delete
-    tool = RemoveDocketFromTagTool()
-    monkeypatch.setattr(
-        type(tool), "get_client", lambda self: _client_cm(client)
-    )
-    return tool, client
+            await AddDocketToTagTool().call({"tag_id": 5, "docket_id": 123})
 
 
 class TestRemoveDocketFromTag:
-    async def test_removes_the_docket(self, monkeypatch):
-        tool, client = _remove_tool(monkeypatch)
+    @pytest.fixture
+    def client(self, cl_client):
+        cl_client.docket_tags.list = MagicMock(
+            side_effect=lambda **kwargs: FakeIterator([DOCKET_TAG])
+        )
+        return cl_client
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
+    async def test_removes_the_docket(self, client):
+        result = await RemoveDocketFromTagTool().call(
+            {"tag_id": 5, "docket_id": 123}
+        )
 
         client.docket_tags.list.assert_called_once_with(tag=5, docket=123)
         client.docket_tags.delete.assert_awaited_once_with(9)
-        assert result == "Removed docket 123 from tag 5."
+        assert result == {"message": "Removed docket 123 from tag 5."}
 
-    async def test_docket_not_in_tag(self, monkeypatch):
-        tool, client = _remove_tool(monkeypatch, docket_tags=())
+    async def test_docket_not_in_tag(self, client):
+        client.docket_tags.list.side_effect = lambda **kwargs: FakeIterator([])
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
-
-        client.docket_tags.delete.assert_not_awaited()
-        assert result == "Docket 123 isn't in tag 5."
-
-    async def test_another_users_tag(self, monkeypatch):
-        tool, _ = _remove_tool(
-            monkeypatch, delete=_api_error(403, {"detail": "…"})
+        result = await RemoveDocketFromTagTool().call(
+            {"tag_id": 5, "docket_id": 123}
         )
 
-        result = await tool.call({"tag_id": 5, "docket_id": 123})
+        client.docket_tags.delete.assert_not_awaited()
+        assert result == {"message": "Docket 123 isn't in tag 5."}
 
-        assert result.startswith("Tag 5 belongs to another user.")
+    async def test_another_users_tag(self, client):
+        client.docket_tags.delete.side_effect = api_error(403, {"detail": "…"})
 
-    async def test_server_error_still_raises(self, monkeypatch):
-        tool, _ = _remove_tool(monkeypatch, delete=_api_error(500, "boom"))
+        result = await tool_result(
+            RemoveDocketFromTagTool(), {"tag_id": 5, "docket_id": 123}
+        )
+
+        assert result["error"].startswith("Tag 5 belongs to another user.")
+
+    async def test_another_users_tag_when_listing(self, client):
+        async def refused(**kwargs):
+            raise api_error(403, {"detail": "…"})
+            yield
+
+        client.docket_tags.list.side_effect = refused
+
+        result = await tool_result(
+            RemoveDocketFromTagTool(), {"tag_id": 5, "docket_id": 123}
+        )
+
+        client.docket_tags.delete.assert_not_awaited()
+        assert result["error"].startswith("Tag 5 belongs to another user.")
+
+    async def test_server_error_still_raises(self, client):
+        client.docket_tags.delete.side_effect = api_error(500, "boom")
 
         with pytest.raises(CourtListenerAPIError):
-            await tool.call({"tag_id": 5, "docket_id": 123})
+            await RemoveDocketFromTagTool().call(
+                {"tag_id": 5, "docket_id": 123}
+            )

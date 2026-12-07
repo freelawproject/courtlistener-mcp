@@ -55,45 +55,51 @@ separate per-citation allowance.
 ## Step 3: Finish large jobs
 
 `analyze_citations` verifies about 250 unique case citations per call. For more,
-it returns a `job_id` and marks the rest `PENDING`.
+it returns a `job_id` and marks the rest `pending`.
 
 1. Tell the user how many are verified and how many are pending.
 2. Call `resume_citation_analysis` with the `job_id`.
-3. If it reports a short wait (`wait_until`), call it again with `wait: true`.
+3. If a note reports a short wait (`wait_until`), call it again with
+   `wait: true`.
    The server then waits out the limit, up to about 90 seconds, and retries.
 4. Repeat until nothing is pending. Jobs expire after about an hour of
    inactivity, so finish in the same session.
 
 ## Step 4: Read every status
 
-Never summarize a result as "all good" without reading each status. See
-[citation-statuses.md](references/citation-statuses.md) for what each one means
-and what to do next. The short version:
+The result is JSON. Read its `notes` first: they explain the statuses present,
+point out name mismatches and say what to do next. Then read the `status` of
+every entry in `cases`; never summarize a result as "all good" without doing
+so. See [citation-statuses.md](references/citation-statuses.md) for what each
+status means and what to do next. The short version:
 
-- `FOUND` with no warning: the citation resolves to a real case.
-- `FOUND` with a `WARNING` about the case name: the reporter citation is real
-  but the name in the text is different. This is the classic sign of a
-  fabricated or mixed-up citation. Always flag it.
-- `NOT FOUND`: CourtListener has no case at that citation. It may be wrong, or
+- `found` without `name_in_text`: the citation resolves to a real case.
+- `found` with `name_in_text`: the reporter citation is real but the name in
+  the text is different from the case's `case_name`. Often the citation is
+  wrong or mixed up, but CourtListener's name can also be the one that's off.
+  Always flag it, with both names.
+- `not_found`: CourtListener has no case at that citation. It may be wrong, or
   it may be a source CourtListener doesn't hold. Follow up before calling it
   fake.
-- `AMBIGUOUS`: the citation matches more than one case. Resolve it.
-- `INVALID` or `UNRESOLVABLE`: the citation could not be parsed or resolved.
+- `ambiguous`: the citation matches more than one case, listed in
+  `candidates`. Resolve it.
+- `invalid`, `unresolvable` or `error`: the citation could not be parsed or
+  resolved.
 
 ## Step 5: Follow up, within reason
 
-Follow up only on citations that are not a clean `FOUND`, and keep it to one
+Follow up only on citations that are not a clean `found`, and keep it to one
 extra search per citation:
 
-- For `NOT FOUND`, search opinions for the case (`type: "o"`). Put two or three
+- For `not_found`, search opinions for the case (`type: "o"`). Put two or three
   distinctive words from the name in `q`, and add `court` and a date range from
   the citation's year. Don't rely on the full name in `case_name`: CourtListener
   often stores names in abbreviated form (`Int'l` for International), so an
-  exact name can miss. A well-known case can be `NOT FOUND` simply because
+  exact name can miss. A well-known case can be `not_found` simply because
   CourtListener doesn't list that reporter citation for it. If the case exists
   under other citations, say so and give them.
-- For a name mismatch, report both the name in the text and the name
-  CourtListener has for that citation.
+- For a name mismatch, report both the name in the text (`name_in_text`) and
+  the name CourtListener has for that citation (`case_name`).
 - If there are more than about ten problem citations, report the first batch
   and ask the user whether to continue.
 
@@ -101,7 +107,8 @@ extra search per citation:
 
 Use the table format in [citation-statuses.md](references/citation-statuses.md).
 Lead with the count of problems, list problem citations first, and link every
-found case. State plainly that a `FOUND` result confirms the case exists at that
+found case (build the link from its `cluster_id` as the notes describe). State
+plainly that a `found` result confirms the case exists at that
 citation. It does not confirm that the case says what the text claims; offer to
 check a specific quotation or proposition with `search_document` if the user
 wants that.

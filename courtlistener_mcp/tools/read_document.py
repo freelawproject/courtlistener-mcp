@@ -1,8 +1,10 @@
+from courtlistener.exceptions import CourtListenerAPIError
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.lib.documents import (
     DEFAULT_CHUNK_SIZE,
     chunk_text,
+    document_not_found,
     fetch_document_text,
 )
 from courtlistener_mcp.tools.base import (
@@ -19,8 +21,10 @@ class ReadDocumentTool(MCPTool):
 
     Fetches the document text and either returns it in full or as one or
     more paginated chunks.  For opinions, uses the ``html_with_citations``
-    field (the most complete text representation).  For RECAP documents,
-    uses ``plain_text``.
+    field (the most complete text representation), falling back to the
+    opinion's other text fields when it is empty.  For RECAP documents,
+    uses ``plain_text``.  The response's ``text_source`` names the field
+    the text came from.
 
     **Usage patterns**
 
@@ -119,18 +123,17 @@ class ReadDocumentTool(MCPTool):
             )
 
             try:
-                text = await fetch_document_text(
+                fetched = await fetch_document_text(
                     document_type, document_id, client
                 )
-            except Exception as exc:
-                # In cluster mode the resolution already succeeded, so
-                # keep the other opinions usable instead of losing them
-                # to a bare error on the first opinion.
-                if cluster_id is None:
+            except CourtListenerAPIError as exc:
+                # In cluster mode the resolution already succeeded, so a
+                # missing main opinion keeps the other opinions usable.
+                if cluster_id is None or exc.status_code != 404:
                     raise
                 return {
                     **ids,
-                    "error": str(exc),
+                    "error": document_not_found(document_type, document_id),
                     "cluster_opinions": cluster_opinions,
                 }
 
@@ -138,9 +141,10 @@ class ReadDocumentTool(MCPTool):
         if cluster_opinions:
             result["cluster_opinions"] = cluster_opinions
 
-        if not text:
+        if fetched is None:
             result["error"] = "No text is available for this document."
             return result
 
+        text, result["text_source"] = fetched
         result.update(chunk_text(text, chunk_index, chunk_size))
         return result

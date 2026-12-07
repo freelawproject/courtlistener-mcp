@@ -12,7 +12,9 @@ from typing import Any, cast
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
-from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
+from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient, _hash_token
+from fastmcp.server.auth.oauth_proxy.upstream import AsyncOAuth2Client
+from key_value.aio.adapters.pydantic import PydanticAdapter
 from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
 from mcp.server.auth.middleware.bearer_auth import (
     AuthenticatedUser,
@@ -21,26 +23,40 @@ from mcp.server.auth.middleware.bearer_auth import (
 from mcp.server.auth.middleware.bearer_auth import (
     RequireAuthMiddleware as SDKRequireAuthMiddleware,
 )
+from mcp.server.auth.provider import RefreshToken, TokenError
 from mcp.server.auth.provider import TokenVerifier as TokenVerifierProtocol
 from mcp.server.auth.settings import ClientRegistrationOptions
-from mcp.shared.auth import OAuthClientInformationFull
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.authentication import AuthCredentials
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import HTTPConnection
+from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from courtlistener_mcp.auth.refresh import (
+    REFRESH_LOCK_SECONDS,
+    REFRESH_REPLAY_SECONDS,
+    REFRESH_WAIT_SECONDS,
+    RefreshPending,
+    RefreshReplay,
+    seal,
+    unseal,
+)
 from courtlistener_mcp.auth.verifiers import (
     ApiTokenVerifier,
     OAuthTokenVerifier,
 )
+from courtlistener_mcp.lib.user_agent import user_agent_header
 from courtlistener_mcp.metrics import (
     auth_rejections_total,
     oauth_registrations_total,
 )
+from courtlistener_mcp.session import LockState, get_session
 from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID, TokenKind
 
 logger = logging.getLogger(__name__)
@@ -48,6 +64,10 @@ logger = logging.getLogger(__name__)
 # The shape of a client id CourtListener issued when it was the authorization
 # server. Clients still holding one are recognised on first use.
 LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
+
+# How long to wait for CourtListener's token endpoint, under the load
+# balancers' 60-second idle timeout.
+UPSTREAM_TIMEOUT_SECONDS = 55
 
 
 class CourtListenerOAuthProxy(OAuthProxy):
@@ -62,6 +82,20 @@ class CourtListenerOAuthProxy(OAuthProxy):
             require_authorization_consent="external",
             **kwargs,
         )
+        self._refresh_replay_store = PydanticAdapter[RefreshReplay](
+            key_value=self._client_storage,
+            pydantic_model=RefreshReplay,
+            default_collection="mcp-refresh-replays",
+        )
+
+    def _create_upstream_oauth_client(self) -> AsyncOAuth2Client:
+        """FastMCP's client for code exchange and refresh at CourtListener,
+        sending the server's ``User-Agent`` and waiting
+        ``UPSTREAM_TIMEOUT_SECONDS``."""
+        client = super()._create_upstream_oauth_client()
+        client._client.headers.update(user_agent_header())
+        client._client.timeout = UPSTREAM_TIMEOUT_SECONDS
+        return client
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         """Tokens this server issued, plus, until CourtListener stops issuing
@@ -87,6 +121,109 @@ class CourtListenerOAuthProxy(OAuthProxy):
         return access.model_copy(
             update={"client_id": str(client_id or UNKNOWN_CLIENT_ID)}
         )
+
+    # Duplicate refreshes get the tokens their twin was issued, as proposed in
+    # https://github.com/PrefectHQ/fastmcp/issues/4901. On every FastMCP
+    # upgrade, check whether FastMCP now does this itself; if so, remove
+    # these two overrides and auth/refresh.py.
+    async def load_refresh_token(
+        self, client: OAuthClientInformationFull, refresh_token: str
+    ) -> RefreshToken | None:
+        """A live refresh token, or one rotated in the last
+        ``REFRESH_REPLAY_SECONDS``, whose tokens are replayed."""
+        replay = await self._refresh_replay(client, refresh_token)
+        if replay is None:
+            loaded = await super().load_refresh_token(client, refresh_token)
+            if loaded is not None:
+                return loaded
+            # A twin may have rotated it and not yet stored its tokens.
+            async with get_session().lock(
+                f"refresh:{_hash_token(refresh_token)}",
+                REFRESH_LOCK_SECONDS,
+                REFRESH_WAIT_SECONDS,
+            ):
+                replay = await self._refresh_replay(client, refresh_token)
+            if replay is None:
+                return None
+        return RefreshToken(
+            token=refresh_token,
+            client_id=replay.client_id,
+            scopes=replay.scopes,
+            expires_at=None,
+        )
+
+    async def exchange_refresh_token(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: RefreshToken,
+        scopes: list[str],
+    ) -> OAuthToken:
+        """Refresh at most once per refresh token: a duplicate waits for the
+        refresh in flight and gets the same tokens, or a retryable error if
+        that refresh failed."""
+        token = refresh_token.token
+        if (
+            issued := await self._replayed_tokens(client, token, scopes)
+        ) is not None:
+            return issued
+        key = _hash_token(token)
+        async with get_session().lock(
+            f"refresh:{key}", REFRESH_LOCK_SECONDS, REFRESH_WAIT_SECONDS
+        ) as state:
+            if state is LockState.BUSY:
+                raise RefreshPending("a refresh with this token is in flight")
+            if (
+                issued := await self._replayed_tokens(client, token, scopes)
+            ) is not None:
+                return issued
+            if state is LockState.WAITED:
+                raise RefreshPending("a refresh with this token just failed")
+            issued = await super().exchange_refresh_token(
+                client, refresh_token, scopes
+            )
+            try:
+                await self._refresh_replay_store.put(
+                    key=key,
+                    value=seal(token, client.client_id, scopes, issued),
+                    ttl=REFRESH_REPLAY_SECONDS,
+                )
+            except Exception:
+                logger.exception(
+                    "Could not store the replay for a refresh (token_hash=%s)",
+                    key[:8],
+                )
+            return issued
+
+    async def _refresh_replay(
+        self, client: OAuthClientInformationFull, refresh_token: str
+    ) -> RefreshReplay | None:
+        replay = await self._refresh_replay_store.get(
+            key=_hash_token(refresh_token)
+        )
+        if replay is None or replay.client_id != client.client_id:
+            return None
+        return replay
+
+    async def _replayed_tokens(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: str,
+        scopes: list[str],
+    ) -> OAuthToken | None:
+        replay = await self._refresh_replay(client, refresh_token)
+        if replay is None:
+            return None
+        if set(scopes) != set(replay.scopes):
+            raise TokenError(
+                "invalid_scope", "Scopes differ from the original refresh"
+            )
+        logger.info(
+            "Answered a duplicate refresh for client=%s (token_hash=%s) "
+            "with the tokens already issued",
+            client.client_id,
+            _hash_token(refresh_token)[:8],
+        )
+        return unseal(refresh_token, replay)
 
     def get_middleware(self) -> list:
         return [
@@ -127,6 +264,10 @@ class CourtListenerOAuthProxy(OAuthProxy):
             if isinstance(route, Route)
             and route.path == "/.well-known/oauth-authorization-server"
         ]
+        for route in routes:
+            if isinstance(route, Route) and route.path == "/token":
+                cors = cast(CORSMiddleware, route.app)
+                cors.app = RetryRefreshPending(cors.app)
         return routes + alias
 
     async def get_client(
@@ -159,6 +300,28 @@ class CourtListenerOAuthProxy(OAuthProxy):
             # client presents, as DCR would have let it register anyway.
             client.allow_unregistered_redirect_uris = True
         return client
+
+
+class RetryRefreshPending:
+    """Answer ``RefreshPending`` with a 503 the client can retry."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        try:
+            await self.app(scope, receive, send)
+        except RefreshPending as exc:
+            logger.info("Asked a duplicate refresh to retry: %s", exc)
+            response = JSONResponse(
+                {
+                    "error": "temporarily_unavailable",
+                    "error_description": str(exc),
+                },
+                status_code=503,
+                headers={"Retry-After": "1", "Cache-Control": "no-store"},
+            )
+            await response(scope, receive, send)
 
 
 class CourtListenerAuthBackend(BearerAuthBackend):

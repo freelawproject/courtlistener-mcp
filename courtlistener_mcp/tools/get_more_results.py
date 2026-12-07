@@ -48,7 +48,7 @@ class GetMoreResultsTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str | dict:
+    async def call(self, arguments: dict) -> dict:
         query_id = arguments["query_id"]
         num_results = arguments.get("num_results", DEFAULT_NUM_RESULTS)
 
@@ -65,7 +65,10 @@ class GetMoreResultsTool(MCPTool):
             response = AsyncResourceIterator.load(client, query["response"])
 
             if not await response.has_more():
-                return f"No more results available for query {query_id!r}."
+                return {
+                    "message": "No more results available for query "
+                    f"{query_id!r}."
+                }
 
             results = await collect_results(response, num_results)
             add_opinion_ids(results)

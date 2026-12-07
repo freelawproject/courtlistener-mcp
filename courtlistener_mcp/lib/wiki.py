@@ -14,19 +14,20 @@ from courtlistener_mcp.exceptions import (
     ToolArgumentValidationError,
     WikiAPIError,
 )
-from courtlistener_mcp.settings import WIKI_BASE_URL, WIKI_SCOPES
+from courtlistener_mcp.lib.user_agent import user_agent_header
+from courtlistener_mcp.settings import WIKI_SCOPES, settings
 from courtlistener_mcp.tokens import TokenKind
 
 
 async def wiki_get(path: str, **params: Any) -> dict:
     """GET *path* from the Free Law Project wiki's API as the current user."""
-    headers = {}
     token = get_access_token()
+    headers = user_agent_header(stdio=token is None)
     if token is not None and token.claims.get("token_kind") != TokenKind.API:
         headers["Authorization"] = f"Bearer {token.token}"
     try:
         async with httpx.AsyncClient(
-            base_url=WIKI_BASE_URL, timeout=30, follow_redirects=True
+            base_url=settings.wiki_base_url, timeout=30, follow_redirects=True
         ) as http:
             resp = await http.get(
                 f"/api/v1/{path}", params=params, headers=headers
@@ -74,13 +75,16 @@ async def wiki_write(method: str, path: str, body: dict) -> dict:
     token = wiki_oauth_token()
     try:
         async with httpx.AsyncClient(
-            base_url=WIKI_BASE_URL, timeout=30, follow_redirects=True
+            base_url=settings.wiki_base_url, timeout=30, follow_redirects=True
         ) as http:
             resp = await http.request(
                 method,
                 f"/api/v1/{path}",
                 json=body,
-                headers={"Authorization": f"Bearer {token.token}"},
+                headers={
+                    **user_agent_header(),
+                    "Authorization": f"Bearer {token.token}",
+                },
             )
     except httpx.HTTPError as exc:
         raise WikiAPIError(
@@ -132,7 +136,7 @@ def missing_wiki_scopes() -> bool:
 
 def wiki_page_url(path: str) -> str:
     """The URL of the wiki page at *path*."""
-    return f"{WIKI_BASE_URL}/c/{path}"
+    return f"{settings.wiki_base_url}/c/{path}"
 
 
 def page_path(
@@ -152,6 +156,7 @@ def page_path(
             f"Invalid arguments for tool '{tool_name}':\n- {message}",
             tool_name=tool_name,
             argument_names=[argument],
+            error_kind="invalid_path",
         )
 
     value = value.strip()
@@ -160,7 +165,7 @@ def page_path(
     url = urlsplit(value)
     is_url = bool(url.scheme or url.netloc)
     if is_url and (
-        url.netloc != urlsplit(WIKI_BASE_URL).netloc
+        url.netloc != urlsplit(settings.wiki_base_url).netloc
         or not url.path.startswith("/c/")
     ):
         raise invalid(f"{value!r} is not a wiki {what} URL.")

@@ -1,6 +1,5 @@
 """Tests for the server's web files and their routes."""
 
-import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.apps import UI_MIME_TYPE
@@ -8,6 +7,7 @@ from fastmcp.apps import UI_MIME_TYPE
 from courtlistener_mcp.lib import web
 from courtlistener_mcp.lib.views import MCP_VIEWS
 from courtlistener_mcp.server.main import ICONS, create_mcp_server
+from tests.helpers import asgi_client
 
 
 @pytest.fixture
@@ -88,19 +88,22 @@ def test_every_page_renders():
         assert "{{" not in web.render(f"html/{page.name}"), page.name
 
 
-@pytest.mark.asyncio
 class TestRoutes:
     @pytest.fixture
     def http(self):
-        app = create_mcp_server().http_app()
-        return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        )
+        return asgi_client(create_mcp_server().http_app())
 
     async def test_the_homepage_carries_the_shared_styles(self, http):
         response = await http.get("/")
         assert response.headers["content-type"].startswith("text/html")
         assert web.asset_path("css/base.css").read_text() in response.text
+
+    async def test_the_homepage_names_the_root_as_canonical(self, http):
+        response = await http.get("/")
+        assert (
+            '<link rel="canonical" href="https://mcp.courtlistener.com/">'
+            in response.text
+        )
 
     @pytest.mark.parametrize("name", ICONS)
     async def test_serves_each_icon(self, http, name):

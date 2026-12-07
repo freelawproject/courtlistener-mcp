@@ -21,6 +21,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     apply_edits,
 )
 from courtlistener_mcp.session import InMemorySession, set_session
+from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
 from courtlistener_mcp.tools import wiki_confirm_edit, wiki_edit_page
 from courtlistener_mcp.tools.wiki_confirm_edit import WikiConfirmEditTool
@@ -291,9 +292,7 @@ class TestCreate:
     async def test_takes_the_directory_as_a_link_or_url(
         self, sign_in, wiki, monkeypatch, directory
     ):
-        monkeypatch.setattr(
-            wiki_module, "WIKI_BASE_URL", "https://wiki.free.law"
-        )
+        monkeypatch.setattr(settings, "wiki_base_url", "https://wiki.free.law")
         result = await WikiCreatePageTool().call(
             CREATE | {"directory": directory}
         )

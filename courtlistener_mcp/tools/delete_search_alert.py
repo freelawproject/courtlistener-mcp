@@ -1,4 +1,5 @@
-from courtlistener.exceptions import CourtListenerAPIError
+from typing import ClassVar
+
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.tools.base import MCPTool
@@ -18,6 +19,9 @@ class DeleteSearchAlertTool(MCPTool):
         idempotent_hint=True,
         open_world_hint=True,
     )
+    client_error_messages: ClassVar[dict[int, str]] = {
+        404: "No alert found with id {id}."
+    }
 
     def get_input_schema(self) -> dict:
         return {
@@ -32,14 +36,9 @@ class DeleteSearchAlertTool(MCPTool):
             "additionalProperties": False,
         }
 
-    async def call(self, arguments: dict) -> str:
+    async def call(self, arguments: dict) -> dict:
         alert_id = arguments["id"]
 
         async with self.get_client() as client:
-            try:
-                await client.alerts.delete(alert_id)
-            except CourtListenerAPIError as e:
-                if e.status_code == 404:
-                    return f"No alert found with id {alert_id}."
-                raise
-            return f"Deleted search alert {alert_id}."
+            await client.alerts.delete(alert_id)
+            return {"message": f"Deleted search alert {alert_id}."}

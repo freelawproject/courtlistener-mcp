@@ -30,8 +30,10 @@ from courtlistener_mcp.session import (
 from courtlistener_mcp.settings import (
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
+    settings,
 )
 from courtlistener_mcp.tokens import TokenKind
+from tests.helpers import redis_session
 
 
 @pytest.fixture(autouse=True)
@@ -136,14 +138,17 @@ class TestSessionDomainMethods:
 
     def test_document_cache_roundtrip(self):
         session = InMemorySession()
-        run(session.store_document("opinion", 42, "full text"))
-        assert run(session.get_document("opinion", 42)) == "full text"
+        run(session.store_document("opinion", 42, "full text", "html"))
+        assert run(session.get_document("opinion", 42)) == (
+            "full text",
+            "html",
+        )
 
     def test_document_cache_is_not_user_scoped(self):
         session = InMemorySession()
-        run(session.store_document("opinion", 42, "full text"))
+        run(session.store_document("opinion", 42, "full text", "html"))
         # No client/user involved in the key at all.
-        assert run(session._get("mcp:doc:opinion:42")) == "full text"
+        assert run(session._get("mcp:doc:v2:opinion:42")) is not None
 
     def test_token_cache_roundtrip_and_invalidate(self):
         session = InMemorySession()
@@ -223,19 +228,17 @@ class TestSessionDomainMethods:
 
 class TestGetSessionFallback:
     def test_redis_url_set_uses_redis(self):
-        with patch(
-            "courtlistener_mcp.settings.REDIS_URL", "redis://localhost:1"
-        ):
+        with patch.object(settings, "redis_url", "redis://localhost:1"):
             session = get_session()
         assert isinstance(session, RedisSession)
 
     def test_redis_url_unset_falls_back_to_memory(self):
-        with patch("courtlistener_mcp.settings.REDIS_URL", None):
+        with patch.object(settings, "redis_url", None):
             session = get_session()
         assert isinstance(session, InMemorySession)
 
     def test_singleton_is_reused(self):
-        with patch("courtlistener_mcp.settings.REDIS_URL", None):
+        with patch.object(settings, "redis_url", None):
             assert get_session() is get_session()
 
     def test_set_session_overrides(self):
@@ -272,13 +275,11 @@ class TestRedisSessionDegradation:
     those are bugs, and swallowing them would hide corruption."""
 
     def _failing_session(self, exc: Exception) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(
+        return redis_session(
             get=AsyncMock(side_effect=exc),
             set=AsyncMock(side_effect=exc),
             delete=AsyncMock(side_effect=exc),
         )
-        return session
 
     @pytest.mark.parametrize(
         "exc",
@@ -295,6 +296,14 @@ class TestRedisSessionDegradation:
         assert run(session._get("key")) is None
         run(session._set("key", "value", 60))
         run(session._delete("key"))
+
+    def test_degrading_logs_a_warning_not_an_error(self, caplog):
+        session = self._failing_session(RedisTimeoutError("read timeout"))
+        with caplog.at_level("WARNING", logger="courtlistener_mcp.session"):
+            run(session._get("key"))
+        (record,) = caplog.records
+        assert record.levelname == "WARNING"
+        assert "degrading to miss" in record.getMessage()
 
     def test_domain_methods_degrade_end_to_end(self, monkeypatch):
         """A blip mid-tool-call surfaces as "not found" (each reader
@@ -351,9 +360,7 @@ class TestBaseSessionIsAbstract:
 
 class TestRedisSessionPing:
     def _session(self, **ping_kwargs) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(ping=AsyncMock(**ping_kwargs))
-        return session
+        return redis_session(ping=AsyncMock(**ping_kwargs))
 
     def test_reports_a_reachable_server(self):
         assert run(self._session(return_value=True).ping()) is True
@@ -409,11 +416,10 @@ class TestActiveUsers:
 
 class TestRedisActiveUsers:
     def _session(self, execute=None, **commands) -> RedisSession:
-        session = RedisSession("redis://example.test:6379")
         pipe = MagicMock(execute=execute or AsyncMock(return_value=[1, True]))
         pipeline = MagicMock()
         pipeline.__aenter__.return_value = pipe
-        session._client = MagicMock(
+        session = redis_session(
             pipeline=MagicMock(return_value=pipeline), **commands
         )
         session._client.pipe = pipe

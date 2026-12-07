@@ -3,32 +3,37 @@ jobs, cached token checks and the shared document cache."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Iterator
-from contextlib import contextmanager
-from datetime import date, datetime, timedelta, timezone
+from collections.abc import AsyncGenerator, Awaitable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
+from datetime import UTC, date, datetime, timedelta
+from enum import Enum
 from typing import Any, cast
 
 import redis.asyncio as redis
 from courtlistener.settings import get_api_token
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.dependencies import get_access_token
+from redis.exceptions import LockError
 
-from courtlistener_mcp import settings
 from courtlistener_mcp.exceptions import SessionUnavailableError
 from courtlistener_mcp.settings import (
     ACTIVE_USERS_TTL_SECONDS,
     DOCUMENT_TTL_SECONDS,
-    MCP_SECRET_BYTES,
     REDIS_CONNECT_TIMEOUT_SECONDS,
     REDIS_SOCKET_TIMEOUT_SECONDS,
     SESSION_TTL_SECONDS,
-    TOKEN_CACHE_TTL_SECONDS,
+    settings,
 )
 from courtlistener_mcp.tokens import TokenInfo, TokenKind
 
@@ -36,6 +41,30 @@ logger = logging.getLogger(__name__)
 
 # How long a proposed wiki edit waits for the user to confirm it.
 WIKI_EDIT_TTL_SECONDS = 30 * 60
+
+
+class LockState(Enum):
+    """How a ``Session.lock`` went."""
+
+    FREE = "free"  # acquired at once
+    WAITED = "waited"  # acquired after another holder let go
+    BUSY = "busy"  # still held when the wait ran out
+    UNAVAILABLE = "unavailable"  # the lock store couldn't be reached
+
+
+class _ReleaseOnExit(AbstractAsyncContextManager[LockState]):
+    """Releases the lock without throwing the body's exception into the
+    generator, where contextlib would set its ``__traceback__``: frozen
+    exceptions such as the MCP SDK's ``TokenError`` refuse that."""
+
+    def __init__(self, held: AbstractAsyncContextManager[LockState]) -> None:
+        self._held = held
+
+    async def __aenter__(self) -> LockState:
+        return await self._held.__aenter__()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self._held.__aexit__(None, None, None)
 
 
 def json_default(obj):
@@ -46,13 +75,18 @@ def json_default(obj):
 
 def hmac_hex(value: str) -> str:
     return hmac.new(
-        MCP_SECRET_BYTES, value.encode("utf-8"), hashlib.sha256
+        settings.mcp_secret_bytes, value.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
 
 def token_info_key(token: str, kind: TokenKind) -> str:
     """Cache key for a verified credential."""
     return f"mcp:token_info:{kind}:{hmac_hex(token)}"
+
+
+def document_key(document_type: str, document_id: int) -> str:
+    """Cache key for a document's text and the field it came from."""
+    return f"mcp:doc:v2:{document_type}:{document_id}"
 
 
 def active_users_key(credential: str, day: date) -> str:
@@ -70,7 +104,7 @@ def active_users_keys(credential: str, days: int, today: date) -> list[str]:
 
 def utc_today() -> date:
     """The current UTC date, which activity is bucketed by."""
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 def token_user_key(access_token: AccessToken) -> str:
@@ -115,6 +149,20 @@ class Session:
         get it. *degrade* is as for ``_set``."""
         raise NotImplementedError("_pop must be implemented by subclass")
 
+    def lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AbstractAsyncContextManager[LockState]:
+        """Hold *name* for up to *timeout* seconds, waiting up to *wait*
+        seconds for it. The lock is held only for ``FREE`` and ``WAITED``."""
+        return _ReleaseOnExit(self._lock(name, timeout, wait))
+
+    @asynccontextmanager
+    async def _lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[LockState]:
+        raise NotImplementedError("_lock must be implemented by subclass")
+        yield LockState.UNAVAILABLE
+
     async def _get_user_scoped(self, suffix: str) -> Any:
         raw = await self._get(f"mcp:{user_key()}:{suffix}")
         if raw is None:
@@ -142,16 +190,21 @@ class Session:
 
     async def get_document(
         self, document_type: str, document_id: int
-    ) -> str | None:
-        return await self._get(f"mcp:doc:{document_type}:{document_id}")
+    ) -> tuple[str, str] | None:
+        """Return the cached ``(text, text_source)``, or None on a miss."""
+        raw = await self._get(document_key(document_type, document_id))
+        if raw is None:
+            return None
+        cached = json.loads(raw)
+        return cached["text"], cached["text_source"]
 
     async def store_document(
-        self, document_type: str, document_id: int, text: str
+        self, document_type: str, document_id: int, text: str, text_source: str
     ) -> None:
         # Not user-scoped so that fetched documents are shared across users.
         await self._set(
-            f"mcp:doc:{document_type}:{document_id}",
-            text,
+            document_key(document_type, document_id),
+            json.dumps({"text": text, "text_source": text_source}),
             DOCUMENT_TTL_SECONDS,
         )
 
@@ -194,9 +247,11 @@ class Session:
         token: str,
         kind: TokenKind,
         info: TokenInfo,
-        ttl_seconds: int = TOKEN_CACHE_TTL_SECONDS,
+        ttl_seconds: int | None = None,
     ) -> None:
         """Cache the verification of *token* for *ttl_seconds*."""
+        if ttl_seconds is None:
+            ttl_seconds = settings.token_cache_ttl_seconds
         await self._set(
             token_info_key(token, kind), json.dumps(info), ttl_seconds
         )
@@ -240,7 +295,7 @@ def degrade_on_connection_error(
     except (redis.ConnectionError, redis.TimeoutError) as exc:
         if not degrade:
             raise SessionUnavailableError(f"redis {op} failed: {exc}") from exc
-        logger.error("redis %s failed; degrading to miss: %s", op, exc)
+        logger.warning("redis %s failed; degrading to miss: %s", op, exc)
     except redis.RedisError as exc:
         # Other failures (READONLY in a failover, out of memory) are bugs
         # for a cache, but state that can't degrade reports them the same.
@@ -313,6 +368,30 @@ class RedisSession(Session):
             return int(await self.client.pfcount(*keys))
         return None
 
+    @asynccontextmanager
+    async def _lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[LockState]:
+        lock = self.client.lock(f"mcp:lock:{name}", timeout=timeout)
+        state = LockState.UNAVAILABLE
+        with degrade_on_connection_error("lock"):
+            if await lock.acquire(blocking=False):
+                state = LockState.FREE
+            elif await lock.acquire(blocking_timeout=wait):
+                state = LockState.WAITED
+            else:
+                state = LockState.BUSY
+        acquired = state in (LockState.FREE, LockState.WAITED)
+        try:
+            yield state
+        finally:
+            if acquired:
+                with degrade_on_connection_error("unlock"):
+                    try:
+                        await lock.release()
+                    except LockError:
+                        logger.warning("lock %s expired before release", name)
+
     async def ping(self) -> bool:
         with degrade_on_connection_error("ping"):
             return bool(await cast("Awaitable[bool]", self.client.ping()))
@@ -325,6 +404,7 @@ class InMemorySession(Session):
     def __init__(self) -> None:
         self._data: dict[str, tuple[str, float]] = {}
         self._active: dict[str, set[str]] = {}
+        self._locks: dict[str, tuple[asyncio.Lock, int]] = {}
 
     async def _get(self, key: str) -> str | None:
         entry = self._data.get(key)
@@ -349,6 +429,35 @@ class InMemorySession(Session):
         self._data.pop(key, None)
         return value
 
+    @asynccontextmanager
+    async def _lock(
+        self, name: str, timeout: float, wait: float
+    ) -> AsyncGenerator[LockState]:
+        lock, users = self._locks.get(name, (asyncio.Lock(), 0))
+        self._locks[name] = (lock, users + 1)
+        try:
+            if not lock.locked():
+                await lock.acquire()
+                state = LockState.FREE
+            else:
+                try:
+                    await asyncio.wait_for(lock.acquire(), wait)
+                    state = LockState.WAITED
+                except TimeoutError:
+                    state = LockState.BUSY
+            acquired = state is not LockState.BUSY
+            try:
+                yield state
+            finally:
+                if acquired:
+                    lock.release()
+        finally:
+            lock, users = self._locks[name]
+            if users == 1:
+                del self._locks[name]
+            else:
+                self._locks[name] = (lock, users - 1)
+
     async def mark_active(
         self, user_hash: str, credential: str, day: date
     ) -> bool:
@@ -372,7 +481,7 @@ def get_session() -> Session:
     """Return the process-wide session store, creating it on first use."""
     global _session
     if _session is None:
-        url = settings.REDIS_URL
+        url = settings.redis_url
         if url:
             _session = RedisSession(url)
         else:

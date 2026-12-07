@@ -5,17 +5,15 @@
 **Resume Citation Analysis**
 
 - **Source:** `courtlistener_mcp/tools/resume_citation_analysis.py`
-- **Estimated definition size:** ~251 tokens (description ~43, input schema ~125; cl100k_base)
+- **Estimated definition size:** ~238 tokens (description ~34, input schema ~125; cl100k_base)
 - **Parameters:** 2 (1 required)
 - **Raw input schema:** [`resume_citation_analysis.inputs.json`](./resume_citation_analysis.inputs.json)
 
 ## Description
 
-Resume verifying citations from a previous analysis.
-
-Use this after analyze_citations returns with pending citations
-due to rate limiting (more than 250 unique case citations).
-Takes the job_id and verifies the next batch.
+Verify the next batch of an analysis with pending citations, using
+the job_id from analyze_citations. Returns progress counts, notes
+and the cases this call verified.
 
 ## Annotations
 

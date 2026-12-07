@@ -34,7 +34,7 @@
           "type": "null"
         }
       ],
-      "description": "Search type. Defaults to `o` (Opinion).\n\nValid choices:\n\n[\n  {\n    \"display_name\": \"Opinion\",\n    \"value\": \"o\"\n  },\n  {\n    \"display_name\": \"Recap\",\n    \"value\": \"r\"\n  },\n  {\n    \"display_name\": \"Document\",\n    \"value\": \"rd\"\n  },\n  {\n    \"display_name\": \"Docket\",\n    \"value\": \"d\"\n  },\n  {\n    \"display_name\": \"Judge\",\n    \"value\": \"p\"\n  },\n  {\n    \"display_name\": \"Oral Argument\",\n    \"value\": \"oa\"\n  }\n]",
+      "description": "Search type. Defaults to `o` (Opinion).\n\nValid choices:\n\n[{\"display_name\":\"Opinion\",\"value\":\"o\"},{\"display_name\":\"Recap\",\"value\":\"r\"},{\"display_name\":\"Document\",\"value\":\"rd\"},{\"display_name\":\"Docket\",\"value\":\"d\"},{\"display_name\":\"Judge\",\"value\":\"p\"},{\"display_name\":\"Oral Argument\",\"value\":\"oa\"}]",
       "default": "o"
     },
     "court": {
@@ -494,7 +494,7 @@
           "type": "null"
         }
       ],
-      "description": "Valid when type in: ['p']\n\nValid choices:\n\n[\n  {\n    \"display_name\": \"Partisan Election\",\n    \"value\": \"e_part\"\n  },\n  {\n    \"display_name\": \"Non-Partisan Election\",\n    \"value\": \"appoine_non_parttment\"\n  },\n  {\n    \"display_name\": \"Appointment (President)\",\n    \"value\": \"a_pres\"\n  },\n  {\n    \"display_name\": \"Appointment (Governor)\",\n    \"value\": \"a_gov\"\n  },\n  {\n    \"display_name\": \"Appointment (Legislature)\",\n    \"value\": \"a_legis\"\n  },\n  {\n    \"display_name\": \"Appointment (Judge)\",\n    \"value\": \"a_judge\"\n  },\n  {\n    \"display_name\": \"Transferred (Court Restructuring)\",\n    \"value\": \"ct_trans\"\n  }\n]"
+      "description": "Valid when type in: ['p']\n\nValid choices:\n\n[{\"display_name\":\"Partisan Election\",\"value\":\"e_part\"},{\"display_name\":\"Non-Partisan Election\",\"value\":\"appoine_non_parttment\"},{\"display_name\":\"Appointment (President)\",\"value\":\"a_pres\"},{\"display_name\":\"Appointment (Governor)\",\"value\":\"a_gov\"},{\"display_name\":\"Appointment (Legislature)\",\"value\":\"a_legis\"},{\"display_name\":\"Appointment (Judge)\",\"value\":\"a_judge\"},{\"display_name\":\"Transferred (Court Restructuring)\",\"value\":\"ct_trans\"}]"
     },
     "political_affiliation": {
       "anyOf": [
@@ -505,7 +505,7 @@
           "type": "null"
         }
       ],
-      "description": "Valid when type in: ['p']\n\nValid choices:\n\n[\n  {\n    \"display_name\": \"Democratic\",\n    \"value\": \"d\"\n  },\n  {\n    \"display_name\": \"Republican\",\n    \"value\": \"r\"\n  },\n  {\n    \"display_name\": \"Independent\",\n    \"value\": \"i\"\n  },\n  {\n    \"display_name\": \"Green\",\n    \"value\": \"g\"\n  },\n  {\n    \"display_name\": \"Libertarian\",\n    \"value\": \"l\"\n  },\n  {\n    \"display_name\": \"Federalist\",\n    \"value\": \"f\"\n  },\n  {\n    \"display_name\": \"Whig\",\n    \"value\": \"w\"\n  },\n  {\n    \"display_name\": \"Jeffersonian Republican\",\n    \"value\": \"j\"\n  },\n  {\n    \"display_name\": \"National Union\",\n    \"value\": \"u\"\n  },\n  {\n    \"display_name\": \"Reform Party\",\n    \"value\": \"z\"\n  }\n]"
+      "description": "Valid when type in: ['p']\n\nValid choices:\n\n[{\"display_name\":\"Democratic\",\"value\":\"d\"},{\"display_name\":\"Republican\",\"value\":\"r\"},{\"display_name\":\"Independent\",\"value\":\"i\"},{\"display_name\":\"Green\",\"value\":\"g\"},{\"display_name\":\"Libertarian\",\"value\":\"l\"},{\"display_name\":\"Federalist\",\"value\":\"f\"},{\"display_name\":\"Whig\",\"value\":\"w\"},{\"display_name\":\"Jeffersonian Republican\",\"value\":\"j\"},{\"display_name\":\"National Union\",\"value\":\"u\"},{\"display_name\":\"Reform Party\",\"value\":\"z\"}]"
     },
     "argued_before": {
       "anyOf": [
@@ -546,7 +546,7 @@
           "type": "null"
         }
       ],
-      "description": "Valid when type in: ['o', 'r', 'rd', 'd', 'p', 'oa']\n\nValid choices:\n\n[\n  {\n    \"display_name\": \"Relevance\",\n    \"value\": \"score desc\"\n  },\n  {\n    \"display_name\": \"Newest Cases First\",\n    \"value\": \"dateFiled desc\"\n  },\n  {\n    \"display_name\": \"Oldest Cases First\",\n    \"value\": \"dateFiled asc\"\n  },\n  {\n    \"display_name\": \"Most Cited First\",\n    \"value\": \"citeCount desc\"\n  },\n  {\n    \"display_name\": \"Least Cited First\",\n    \"value\": \"citeCount asc\"\n  },\n  {\n    \"display_name\": \"Newest Documents First\",\n    \"value\": \"entry_date_filed desc\"\n  },\n  {\n    \"display_name\": \"Oldest Documents First\",\n    \"value\": \"entry_date_filed asc\"\n  },\n  {\n    \"display_name\": \"Last Name\",\n    \"value\": \"name_reverse asc\"\n  },\n  {\n    \"display_name\": \"Most Recently Born\",\n    \"value\": \"dob desc,name_reverse asc\"\n  },\n  {\n    \"display_name\": \"Least Recently Born\",\n    \"value\": \"dob asc,name_reverse asc\"\n  },\n  {\n    \"display_name\": \"Most Recently Deceased\",\n    \"value\": \"dod desc,name_reverse asc\"\n  },\n  {\n    \"display_name\": \"Newest First\",\n    \"value\": \"dateArgued desc\"\n  },\n  {\n    \"display_name\": \"Oldest First\",\n    \"value\": \"dateArgued asc\"\n  }\n]"
+      "description": "Valid when type in: ['o', 'r', 'rd', 'd', 'p', 'oa']\n\nValid choices:\n\n[{\"display_name\":\"Relevance\",\"value\":\"score desc\"},{\"display_name\":\"Newest Cases First\",\"value\":\"dateFiled desc\"},{\"display_name\":\"Oldest Cases First\",\"value\":\"dateFiled asc\"},{\"display_name\":\"Most Cited First\",\"value\":\"citeCount desc\"},{\"display_name\":\"Least Cited First\",\"value\":\"citeCount asc\"},{\"display_name\":\"Newest Documents First\",\"value\":\"entry_date_filed desc\"},{\"display_name\":\"Oldest Documents First\",\"value\":\"entry_date_filed asc\"},{\"display_name\":\"Last Name\",\"value\":\"name_reverse asc\"},{\"display_name\":\"Most Recently Born\",\"value\":\"dob desc,name_reverse asc\"},{\"display_name\":\"Least Recently Born\",\"value\":\"dob asc,name_reverse asc\"},{\"display_name\":\"Most Recently Deceased\",\"value\":\"dod desc,name_reverse asc\"},{\"display_name\":\"Newest First\",\"value\":\"dateArgued desc\"},{\"display_name\":\"Oldest First\",\"value\":\"dateArgued asc\"}]"
     }
   },
   "additionalProperties": false

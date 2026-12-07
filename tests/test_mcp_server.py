@@ -7,38 +7,31 @@ the server through a real client session.
 """
 
 import json
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
-from courtlistener.exceptions import CourtListenerAPIError
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from key_value.aio.stores.memory import MemoryStore
+from mcp.types import ToolAnnotations
 
 import courtlistener_mcp.auth.store as storage_mod
 import courtlistener_mcp.server.main as server_mod
 from courtlistener_mcp.server.main import create_mcp_server
+from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import (
-    InMemorySession,
-    RedisSession,
     set_session,
 )
+from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tools import MCP_TOOLS
+from courtlistener_mcp.tools.base import MCPTool, dump_result
 from courtlistener_mcp.tools.get_counts import GetCountsTool
+from tests.helpers import api_error, asgi_client, call_tool, redis_session
 
-pytestmark = pytest.mark.asyncio
-
-
-def _api_error(status_code: int, detail) -> CourtListenerAPIError:
-    response = MagicMock(spec=httpx.Response)
-    response.status_code = status_code
-    return CourtListenerAPIError(status_code, detail, response)
-
-
-async def _call(name: str, arguments: dict):
-    async with Client(create_mcp_server()) as client:
-        return await client.call_tool(name, arguments, raise_on_error=False)
+LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+ACCEPT = {"Accept": "application/json, text/event-stream"}
 
 
 class TestListTools:
@@ -57,14 +50,18 @@ class TestListTools:
 
 class TestCallTool:
     async def test_returns_the_tool_result_as_json_text(self):
-        result = await _call("get_endpoint_schema", {"endpoint_id": "dockets"})
+        result = await call_tool(
+            "get_endpoint_schema", {"endpoint_id": "dockets"}
+        )
 
         assert result.is_error is False
         schema = json.loads(result.content[0].text)
         assert "court" in schema["properties"]
 
     async def test_validates_arguments_against_the_published_schema(self):
-        result = await _call("get_endpoint_schema", {"endpoint": "dockets"})
+        result = await call_tool(
+            "get_endpoint_schema", {"endpoint": "dockets"}
+        )
 
         assert result.is_error
         text = result.content[0].text
@@ -72,7 +69,7 @@ class TestCallTool:
         assert "'endpoint' was unexpected" in text
 
     async def test_explicit_null_reaches_the_tool_as_unset(self):
-        result = await _call(
+        result = await call_tool(
             "extract_citations",
             {"text": "See Brown v. Board, 347 U.S. 483.", "resolve": None},
         )
@@ -81,9 +78,9 @@ class TestCallTool:
         assert "347 U.S. 483" in result.content[0].text
 
     async def test_typed_tool_errors_reach_the_client_unmasked(self):
-        error = _api_error(429, {"detail": "Request was throttled."})
+        error = api_error(429, {"detail": "Request was throttled."})
         with patch.object(GetCountsTool, "call", side_effect=error):
-            result = await _call("get_counts", {"query_id": "abc12345"})
+            result = await call_tool("get_counts", {"query_id": "abc12345"})
 
         assert result.is_error
         assert result.content[0].text.startswith("Rate limit exceeded")
@@ -91,33 +88,28 @@ class TestCallTool:
 
     async def test_unexpected_exceptions_are_wrapped_by_fastmcp(self):
         with patch.object(GetCountsTool, "call", side_effect=ValueError("x")):
-            result = await _call("get_counts", {"query_id": "abc12345"})
+            result = await call_tool("get_counts", {"query_id": "abc12345"})
 
         assert result.is_error
         assert result.content[0].text == "Error calling tool 'get_counts': x"
 
     async def test_unknown_tool_is_reported(self):
-        result = await _call("no_such_tool", {})
+        result = await call_tool("no_such_tool", {})
 
         assert result.is_error
         assert "Unknown tool" in result.content[0].text
 
 
+@pytest.mark.usefixtures("memory_session")
 class TestHttpApp:
     """The HTTP app serves the same tools behind the dual-scheme auth."""
-
-    @pytest.fixture(autouse=True)
-    def session(self):
-        set_session(InMemorySession())
-        yield
-        set_session(None)
 
     @pytest.fixture
     def app(self):
         with (
-            patch.object(server_mod, "REDIS_URL", "redis://unused"),
-            patch.object(server_mod, "OAUTH_CLIENT_ID", "mcp-client"),
-            patch.object(server_mod, "OAUTH_CLIENT_SECRET", "mcp-secret"),
+            patch.object(settings, "redis_url", "redis://unused"),
+            patch.object(settings, "oauth_client_id", "mcp-client"),
+            patch.object(settings, "oauth_client_secret", "mcp-secret"),
             patch.object(server_mod, "get_oauth_store", MemoryStore),
             patch(
                 "courtlistener_mcp.auth.verifiers.ApiTokenVerifier.check",
@@ -126,27 +118,40 @@ class TestHttpApp:
         ):
             yield server_mod.create_http_app()
 
-    def _http(self, app):
-        return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://testserver",
-        )
+    @pytest.fixture
+    def redis_up(self):
+        set_session(redis_session(ping=AsyncMock(return_value=True)))
 
-    async def test_rejects_requests_without_a_credential(self, app):
-        async with app.router.lifespan_context(app), self._http(app) as http:
-            response = await http.post(
-                "/",
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                headers={"Accept": "application/json, text/event-stream"},
-            )
+    async def get_health(self, app):
+        async with app.router.lifespan_context(app), asgi_client(app) as http:
+            return (await http.get("/health")).json()
+
+    @pytest.mark.parametrize("path", ["/", "/mcp", "/mcp/"])
+    async def test_rejects_requests_without_a_credential(self, app, path):
+        """/mcp and /mcp/ reach the MCP endpoint instead of 404ing.
+
+        Microsoft Copilot Studio sends MCP requests to <origin>/mcp no
+        matter what server URL it was given, so the aliases must behave
+        exactly like /: here, an unauthenticated request draws the 401
+        challenge rather than a 404.
+        """
+        async with app.router.lifespan_context(app), asgi_client(app) as http:
+            response = await http.post(path, json=LIST_TOOLS, headers=ACCEPT)
 
         assert response.status_code == 401
         assert "resource_metadata=" in response.headers["www-authenticate"]
 
-    async def test_serves_tools_to_an_api_token_client(self, app):
-        # FastMCP's transport runs on httpx2, so the factory must build one.
-        import httpx2
+    async def test_a_neighbouring_path_is_not_found(self, app):
+        async with app.router.lifespan_context(app), asgi_client(app) as http:
+            response = await http.post(
+                "/mcpx", json=LIST_TOOLS, headers=ACCEPT
+            )
 
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize("path", ["/", "/mcp"])
+    async def test_serves_tools_to_an_api_token_client(self, app, path):
+        # FastMCP's transport runs on httpx2, so the factory must build one.
         def factory(headers=None, timeout=None, auth=None, **kwargs):
             return httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=app),
@@ -158,7 +163,7 @@ class TestHttpApp:
             )
 
         transport = StreamableHttpTransport(
-            "http://testserver/",
+            f"http://testserver{path}",
             headers={"Authorization": "Token cl-api-token"},
             httpx_client_factory=factory,
         )
@@ -174,72 +179,15 @@ class TestHttpApp:
         assert [tool.name for tool in listed] == list(MCP_TOOLS)
         assert "id" in json.loads(result.content[0].text)["properties"]
 
-    async def test_mcp_path_aliases_route_to_the_endpoint(self, app):
-        """/mcp and /mcp/ reach the MCP endpoint instead of 404ing.
+    async def test_health_reports_the_session_store(self, app, redis_up):
+        body = await self.get_health(app)
 
-        Microsoft Copilot Studio sends MCP requests to <origin>/mcp no
-        matter what server URL it was given, so the aliases must behave
-        exactly like /: here, an unauthenticated request draws the 401
-        challenge rather than a 404. A neighbouring path stays a 404.
-        """
-        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-        headers = {"Accept": "application/json, text/event-stream"}
-        async with app.router.lifespan_context(app), self._http(app) as http:
-            for path in ("/mcp", "/mcp/"):
-                response = await http.post(path, json=payload, headers=headers)
-                assert response.status_code == 401, path
-                assert (
-                    "resource_metadata="
-                    in response.headers["www-authenticate"]
-                )
-
-            other = await http.post("/mcpx", json=payload, headers=headers)
-
-        assert other.status_code == 404
-
-    async def test_serves_tools_at_the_mcp_alias(self, app):
-        # FastMCP's transport runs on httpx2, so the factory must build one.
-        import httpx2
-
-        def factory(headers=None, timeout=None, auth=None, **kwargs):
-            return httpx2.AsyncClient(
-                transport=httpx2.ASGITransport(app=app),
-                base_url="http://testserver",
-                headers=headers,
-                timeout=timeout,
-                auth=auth,
-                follow_redirects=True,
-            )
-
-        transport = StreamableHttpTransport(
-            "http://testserver/mcp",
-            headers={"Authorization": "Token cl-api-token"},
-            httpx_client_factory=factory,
-        )
-        async with (
-            app.router.lifespan_context(app),
-            Client(transport) as client,
-        ):
-            listed = await client.list_tools()
-
-        assert [tool.name for tool in listed] == list(MCP_TOOLS)
-
-    async def test_health_reports_the_session_store(self, app):
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(ping=AsyncMock(return_value=True))
-        set_session(session)
-
-        async with app.router.lifespan_context(app), self._http(app) as http:
-            response = await http.get("/health")
-
-        body = response.json()
         assert body["status"] == "healthy"
         assert body["services"] == {"mcp": True, "redis": True}
 
-    async def test_health_reports_postgres_when_configured(self, app):
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(ping=AsyncMock(return_value=True))
-        set_session(session)
+    async def test_health_reports_postgres_when_configured(
+        self, app, redis_up
+    ):
         conn = MagicMock(execute=AsyncMock(), close=AsyncMock())
         probe = AsyncMock(return_value=None)
 
@@ -250,9 +198,8 @@ class TestHttpApp:
         ):
             probe.side_effect = None if label == "up" else OSError("refused")
             with (
-                patch.object(server_mod, "POSTGRES_CONFIGURED", True),
-                patch.object(storage_mod, "PGHOST", "db.example.test"),
-                patch.object(storage_mod, "PGPASSWORD", "pa%41ss"),
+                patch.object(settings, "pghost", "db.example.test"),
+                patch.object(settings, "pgpassword", "pa%41ss"),
                 patch.object(storage_mod.asyncpg, "connect", new=connect),
                 patch.object(
                     storage_mod,
@@ -260,11 +207,7 @@ class TestHttpApp:
                     return_value=MagicMock(get=probe),
                 ),
             ):
-                async with (
-                    app.router.lifespan_context(app),
-                    self._http(app) as http,
-                ):
-                    bodies[label] = (await http.get("/health")).json()
+                bodies[label] = await self.get_health(app)
 
         assert bodies["up"]["status"] == "healthy"
         assert bodies["up"]["services"]["postgres"] is True
@@ -279,16 +222,13 @@ class TestHttpApp:
             "collection": "health",
         }
 
-    async def test_health_reports_a_missing_store_schema(self, app):
-        session = RedisSession("redis://example.test:6379")
-        session._client = MagicMock(ping=AsyncMock(return_value=True))
-        set_session(session)
+    async def test_health_reports_a_missing_store_schema(self, app, redis_up):
         conn = MagicMock(execute=AsyncMock(), close=AsyncMock())
         store = MagicMock(
             get=AsyncMock(side_effect=ValueError("Table does not exist"))
         )
         with (
-            patch.object(server_mod, "POSTGRES_CONFIGURED", True),
+            patch.object(settings, "pghost", "db.example.test"),
             patch.object(
                 storage_mod.asyncpg,
                 "connect",
@@ -296,11 +236,7 @@ class TestHttpApp:
             ),
             patch.object(storage_mod, "get_oauth_store", return_value=store),
         ):
-            async with (
-                app.router.lifespan_context(app),
-                self._http(app) as http,
-            ):
-                body = (await http.get("/health")).json()
+            body = await self.get_health(app)
 
         assert body["status"] == "healthy"
         assert body["services"] == {
@@ -319,15 +255,48 @@ class TestHttpApp:
             ("unset", None),
         ):
             with (
-                patch.object(server_mod, "OAUTH_CLIENT_ID", client_id),
-                patch.object(server_mod, "OAUTH_CLIENT_SECRET", "s3cret"),
+                patch.object(settings, "oauth_client_id", client_id),
+                patch.object(settings, "oauth_client_secret", "s3cret"),
             ):
-                async with (
-                    app.router.lifespan_context(app),
-                    self._http(app) as http,
-                ):
-                    bodies[label] = (await http.get("/health")).json()
+                bodies[label] = await self.get_health(app)
 
         assert bodies["set"]["config"] == {"oauth_client": True}
         assert bodies["unset"]["config"] == {"oauth_client": False}
         assert bodies["unset"]["status"] == "healthy"
+
+
+async def test_dict_results_are_compact_json():
+    class FakeTool(MCPTool):
+        name: str = "fake"
+        annotations: ToolAnnotations = ToolAnnotations(title="Fake")
+
+        def get_input_schema(self) -> dict:
+            return {"type": "object", "properties": {}}
+
+        async def call(self, arguments):
+            return {
+                "case_name": "Müller v. Oregon",
+                "date_filed": date(1908, 2, 24),
+                "ids": [1, 2],
+            }
+
+    result = await FakeTool().run({})
+    assert result.content[0].text == (
+        '{"case_name":"Müller v. Oregon","date_filed":"1908-02-24",'
+        '"ids":[1,2]}'
+    )
+
+
+async def test_lone_surrogates_are_escaped():
+    text = dump_result(
+        {"text": "a\ud800b", "name": "Müller", "date": date(1908, 2, 24)}
+    )
+    assert text == (
+        '{"text":"a\\ud800b","name":"M\\u00fcller","date":"1908-02-24"}'
+    )
+    text.encode("utf-8")
+
+
+def test_instructions_fit_within_client_limits():
+    # Claude Code truncates server instructions at 4,096 characters.
+    assert len(GLOBAL_INSTRUCTIONS) <= 4000
