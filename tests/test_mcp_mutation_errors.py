@@ -15,6 +15,9 @@ from courtlistener_mcp.tools.delete_search_alert import DeleteSearchAlertTool
 from courtlistener_mcp.tools.subscribe_to_docket_alert import (
     SubscribeToDocketAlertTool,
 )
+from courtlistener_mcp.tools.unsubscribe_from_docket_alert import (
+    UnsubscribeFromDocketAlertTool,
+)
 from tests.helpers import api_error, tool_result
 
 ALERT = {"name": "x", "query": "q=foo", "rate": "off"}
@@ -81,6 +84,36 @@ class TestSubscribeToDocketAlertErrors:
 
         with pytest.raises(CourtListenerAPIError) as exc_info:
             await SubscribeToDocketAlertTool().call({"docket": 1})
+        assert exc_info.value.status_code == 500
+
+
+class TestUnsubscribeFromDocketAlert:
+    async def test_deletes_the_docket_s_alert(self, cl_client):
+        cl_client.docket_alerts.unsubscribe.return_value = True
+
+        result = await UnsubscribeFromDocketAlertTool().call({"docket": 1})
+
+        cl_client.docket_alerts.unsubscribe.assert_awaited_once_with(1)
+        assert result == {
+            "message": "Unsubscribed from docket alert for docket 1."
+        }
+
+    async def test_no_alert_returns_an_error(self, cl_client):
+        cl_client.docket_alerts.unsubscribe.return_value = False
+
+        result = await tool_result(
+            UnsubscribeFromDocketAlertTool(), {"docket": 1}
+        )
+
+        assert result == {"error": "You have no docket alert for docket 1."}
+
+    async def test_server_error_still_raises(self, cl_client):
+        cl_client.docket_alerts.unsubscribe.side_effect = api_error(
+            500, "boom"
+        )
+
+        with pytest.raises(CourtListenerAPIError) as exc_info:
+            await UnsubscribeFromDocketAlertTool().call({"docket": 1})
         assert exc_info.value.status_code == 500
 
 

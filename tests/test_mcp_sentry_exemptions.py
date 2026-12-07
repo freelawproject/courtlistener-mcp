@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
 from courtlistener_mcp.exceptions import (
+    MissingDataError,
     SentryExemptToolError,
     SessionDataNotFoundError,
     ToolArgumentValidationError,
@@ -169,6 +170,15 @@ class TestRunErrorClassification:
             await run_fake_tool(
                 error, client_error_messages={400: "Bad: {detail}"}
             )
+
+    async def test_missing_data_returns_an_error_result_with_its_ids(self):
+        error = MissingDataError("Nothing here.", cluster_id=5, opinion_id=7)
+        result = await run_fake_tool(error)
+        assert json.loads(result.content[0].text) == {
+            "cluster_id": 5,
+            "opinion_id": 7,
+            "error": "Nothing here.",
+        }
 
 
 class TestBeforeSend:

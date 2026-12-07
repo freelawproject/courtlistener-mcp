@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from courtlistener import AsyncCourtListener
 from courtlistener.exceptions import CourtListenerAPIError
 
+from courtlistener_mcp.exceptions import MissingDataError
 from courtlistener_mcp.lib.opinions import (
     describe_opinions,
     resolve_cluster_opinions,
@@ -81,7 +82,8 @@ async def fetch_opinion_text(
     """Fetch an opinion's text by its id, or a cluster's main opinion's
     by the cluster's id.
 
-    Raises ValueError when the opinion has no text.
+    Raises MissingDataError when the cluster or opinion doesn't exist,
+    the cluster has no opinions, or the opinion has no text.
     """
     cluster_opinions: list[dict] = []
     if cluster_id is not None:
@@ -90,32 +92,53 @@ async def fetch_opinion_text(
     if opinion_id is None:
         raise ValueError("Provide opinion_id or cluster_id.")
 
-    fetched = await fetch_document_text("opinion", opinion_id, client)
+    ids = {"opinion_id": opinion_id}
+    if cluster_id is not None:
+        ids = {"cluster_id": cluster_id, **ids}
+    try:
+        fetched = await fetch_document_text("opinion", opinion_id, client)
+    except CourtListenerAPIError as exc:
+        if exc.status_code != 404:
+            raise
+        raise MissingDataError(
+            document_not_found("opinion", opinion_id), **ids
+        ) from exc
     if fetched:
         text, text_source = fetched
         return OpinionText(text, text_source, opinion_id, cluster_opinions)
-    if cluster_id is None:
-        raise ValueError(
-            "Text not available for opinion ID. If this id came from a "
-            "search result it may be a cluster_id, which is a separate "
-            "id-space; pass it as cluster_id instead."
-        )
-    message = (
-        f"Text not available for opinion {opinion_id} of cluster {cluster_id}."
-    )
+    message = no_text_message("opinion", opinion_id, cluster_id)
     if len(cluster_opinions) > 1:
         others = describe_opinions(cluster_opinions[1:])
         message += f" Its other opinions: {others}."
-    raise ValueError(message)
+    raise MissingDataError(message, **ids)
+
+
+def document_label(document_type: str) -> str:
+    return {"recap_document": "RECAP document"}.get(
+        document_type, document_type
+    )
 
 
 def document_not_found(document_type: str, document_id: int) -> str:
     """The error a document tool reports for a document CourtListener
     doesn't have."""
-    label = {"recap_document": "RECAP document"}.get(
-        document_type, document_type
-    )
-    return f"No {label} found with id {document_id}."
+    return f"No {document_label(document_type)} found with id {document_id}."
+
+
+def no_text_message(
+    document_type: str, document_id: int, cluster_id: int | None = None
+) -> str:
+    """The error a document tool reports for a document with no text."""
+    message = f"Text not available for {document_label(document_type)} "
+    if cluster_id is not None:
+        return message + f"{document_id} of cluster {cluster_id}."
+    message += f"{document_id}."
+    if document_type == "opinion":
+        message += (
+            " If this id came from a search result it may be a cluster_id, "
+            "which is a separate id-space; pass it as cluster_id instead."
+        )
+    return message
 
 
 DEFAULT_CHUNK_SIZE = 8000
@@ -205,6 +228,7 @@ async def search_document_text(
     query: str,
     snippet_size: int,
     client: AsyncCourtListener,
+    cluster_id: int | None = None,
 ) -> dict:
     """Search one document's text, reporting a missing document in an
     ``error`` field instead of raising, so it doesn't sink a batch."""
@@ -220,7 +244,9 @@ async def search_document_text(
         return result
 
     if fetched is None:
-        result["error"] = "No text is available for this document."
+        result["error"] = no_text_message(
+            document_type, document_id, cluster_id
+        )
         return result
 
     text, text_source = fetched

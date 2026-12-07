@@ -130,7 +130,12 @@ class SearchDocumentTool(MCPTool):
 
             results = [
                 await search_document_text(
-                    document_type, document_id, query, snippet_size, client
+                    document_type,
+                    document_id,
+                    query,
+                    snippet_size,
+                    client,
+                    cluster_id=cluster_id,
                 )
                 for document_id in document_ids
             ]

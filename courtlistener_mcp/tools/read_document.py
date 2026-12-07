@@ -6,6 +6,7 @@ from courtlistener_mcp.lib.documents import (
     chunk_text,
     document_not_found,
     fetch_document_text,
+    no_text_message,
 )
 from courtlistener_mcp.tools.base import (
     DOCUMENT_ID_ARGUMENTS,
@@ -127,22 +128,25 @@ class ReadDocumentTool(MCPTool):
                     document_type, document_id, client
                 )
             except CourtListenerAPIError as exc:
-                # In cluster mode the resolution already succeeded, so a
-                # missing main opinion keeps the other opinions usable.
-                if cluster_id is None or exc.status_code != 404:
+                if exc.status_code != 404:
                     raise
-                return {
+                missing: dict = {
                     **ids,
                     "error": document_not_found(document_type, document_id),
-                    "cluster_opinions": cluster_opinions,
                 }
+                # In cluster mode the other opinions stay usable.
+                if cluster_opinions:
+                    missing["cluster_opinions"] = cluster_opinions
+                return missing
 
         result: dict = dict(ids)
         if cluster_opinions:
             result["cluster_opinions"] = cluster_opinions
 
         if fetched is None:
-            result["error"] = "No text is available for this document."
+            result["error"] = no_text_message(
+                document_type, document_id, cluster_id
+            )
             return result
 
         text, result["text_source"] = fetched
