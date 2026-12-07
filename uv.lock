@@ -419,15 +419,15 @@ wheels = [
 
 [[package]]
 name = "courtlistener-api-client"
-version = "2.1.0"
+version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b1/6b/0da00c8f2d3d6ccbc45c474102d778d788606e2f15872354d2a4b63fb9a9/courtlistener_api_client-2.1.0.tar.gz", hash = "sha256:45baaad855f96f5f41efaca990bbf787541cb486c6f29b8edf10e38e926a9f28", size = 133068, upload-time = "2026-12-04T18:50:34.746Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/41/65169de1a2f7663aedcfabd5e427702c21b819a3d3c78366c3ddf0ee63ea/courtlistener_api_client-2.1.1.tar.gz", hash = "sha256:8bef45ac0abb908c0774b331046cf5dfe4b240f7a41c0cab36a149eae22ceb4b", size = 134049, upload-time = "2026-12-07T16:59:54.394Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c9/79/8a9b7bb2a4e9a636f6eb7e940f104c9d20501358d42282c63f34578113e8/courtlistener_api_client-2.1.0-py3-none-any.whl", hash = "sha256:872c4e330070983258ce351c1a27bb73e033a12ace220081b2628b82ba7ac5c6", size = 155673, upload-time = "2026-12-04T18:50:33.381Z" },
+    { url = "https://files.pythonhosted.org/packages/41/e8/1e5bf769962b75fa552758ddc2dc0cfe620824b61d5ed18c15904fff3158/courtlistener_api_client-2.1.1-py3-none-any.whl", hash = "sha256:b5ae2df76c565ee43fcb1c300b9dd170fb6a2a44e6da728108e65676080ceeff", size = 155984, upload-time = "2026-12-07T16:59:52.846Z" },
 ]
 
 [[package]]
@@ -467,7 +467,7 @@ dev = [
 requires-dist = [
     { name = "asyncpg", specifier = ">=0.32.0" },
     { name = "asyncpg-stubs", marker = "extra == 'dev'", specifier = ">=0.32.0" },
-    { name = "courtlistener-api-client", specifier = "==2.1.0" },
+    { name = "courtlistener-api-client", specifier = "==2.1.1" },
     { name = "eyecite", specifier = ">=2.6.0" },
     { name = "fastmcp", specifier = "==4.2.6" },
     { name = "gunicorn", specifier = ">=25.3.0" },
