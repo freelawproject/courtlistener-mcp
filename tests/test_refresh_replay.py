@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlencode
 
 import httpx
 import key_value.aio._utils.managed_entry as managed_entry
 import pytest
+import uvicorn
 from fastmcp.server.auth.oauth_proxy.models import (
     JTIMapping,
     RefreshTokenMetadata,
@@ -25,11 +28,14 @@ from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import LockNotOwnedError
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from courtlistener_mcp.auth import proxy as proxy_module
 from courtlistener_mcp.auth.proxy import (
+    UPSTREAM_CONNECT_TIMEOUT_SECONDS,
     UPSTREAM_TIMEOUT_SECONDS,
     CourtListenerOAuthProxy,
     MarkRevocation,
@@ -38,7 +44,6 @@ from courtlistener_mcp.auth.proxy import (
 )
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
-    REFRESH_WAIT_SECONDS,
     RefreshPending,
     seal,
     unseal,
@@ -623,17 +628,108 @@ class TestTimings:
         client = proxy._create_upstream_oauth_client()
         try:
             assert client._client.timeout.read == UPSTREAM_TIMEOUT_SECONDS
+            assert (
+                client._client.timeout.connect
+                == UPSTREAM_CONNECT_TIMEOUT_SECONDS
+            )
         finally:
             await client.aclose()
 
-    def test_a_duplicate_outlasts_an_upstream_refresh(self):
-        load_balancer_idle_timeout = 60
+    def test_the_lock_outlasts_an_upstream_refresh(self):
+        # From any CourtListener endpoint; token refreshes peaked at 135 s.
+        slowest_courtlistener_answer_seen = 214
+        assert slowest_courtlistener_answer_seen < UPSTREAM_TIMEOUT_SECONDS
         assert (
-            UPSTREAM_TIMEOUT_SECONDS
-            < REFRESH_WAIT_SECONDS
-            < load_balancer_idle_timeout
+            UPSTREAM_CONNECT_TIMEOUT_SECONDS + UPSTREAM_TIMEOUT_SECONDS
             < REFRESH_LOCK_SECONDS
         )
+
+    async def test_a_refresh_finishes_after_its_client_hangs_up(self):
+        """Under a real server, a client that gives up on a slow refresh
+        still gets its tokens when it retries, without a second refresh."""
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow(**kwargs):
+            started.set()
+            await release.wait()
+            return CL_TOKENS
+
+        cl = AsyncMock(side_effect=slow)
+        proxy, token = await signed_in(cl)
+        await proxy.register_client(
+            client().model_copy(
+                update={
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                }
+            )
+        )
+        app = Starlette(
+            routes=proxy.get_routes("/mcp"),
+            middleware=[
+                *proxy.get_middleware(),
+                Middleware(CORSMiddleware, allow_origins=["*"]),
+            ],
+        )
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app, log_level="error", ws="none", lifespan="off")
+        )
+        serving = asyncio.create_task(server.serve(sockets=[sock]))
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": token,
+            "client_id": CLIENT_ID,
+        }
+        try:
+            while not server.started and not serving.done():
+                await asyncio.sleep(0.01)
+            base_url = f"http://127.0.0.1:{port}"
+
+            # The client hangs up while CourtListener is still answering.
+            body = urlencode(form).encode()
+            _, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(
+                b"POST /token HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                b"Content-Type: application/x-www-form-urlencoded\r\n"
+                b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+            )
+            await writer.drain()
+            await asyncio.wait_for(started.wait(), 5)
+            writer.close()
+            await writer.wait_closed()
+            for _ in range(500):
+                if not server.server_state.connections:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("the server never saw the client hang up")
+
+            # CourtListener answers; the refresh still stores its replay.
+            release.set()
+            key = _hash_token(token)
+            for _ in range(500):
+                if await proxy._refresh_replay_store.get(key=key):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("the refresh stopped when its client hung up")
+
+            async with httpx.AsyncClient(base_url=base_url) as http:
+                retry = await http.post("/token", data=form, timeout=5)
+        finally:
+            release.set()
+            server.should_exit = True
+            await serving
+            sock.close()
+
+        assert retry.status_code == 200
+        assert retry.json()["access_token"]
+        assert cl.await_count == 1
 
 
 class TestRetryResponse:

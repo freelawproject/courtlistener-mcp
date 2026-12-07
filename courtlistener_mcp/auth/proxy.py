@@ -10,6 +10,7 @@ import time
 from contextvars import ContextVar
 from typing import Any, cast
 
+import httpx2
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
@@ -72,9 +73,17 @@ logger = logging.getLogger(__name__)
 # server. Clients still holding one are recognised on first use.
 LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
 
-# How long to wait for CourtListener's token endpoint, under the load
-# balancers' 60-second idle timeout.
-UPSTREAM_TIMEOUT_SECONDS = 55
+# How long to wait for CourtListener's token endpoint to answer: longer than
+# CourtListener has been seen to take. Giving up early loses a refresh
+# CourtListener goes on to complete, and with it the rotated refresh token.
+# The slowest token refresh seen took 135 s and the slowest answer from any
+# CourtListener endpoint 214 s; CourtListener's own 504s come back at about
+# 180 to 190 s.
+UPSTREAM_TIMEOUT_SECONDS = 240
+# How long to wait for a connection to CourtListener. A refresh that never
+# reached CourtListener can't have been completed there, so it fails fast and
+# frees its lock for the client's retry.
+UPSTREAM_CONNECT_TIMEOUT_SECONDS = 10
 
 # When the refresh request being handled arrived, to tell a duplicate sent at
 # the same time from one retried later.
@@ -107,10 +116,12 @@ class CourtListenerOAuthProxy(OAuthProxy):
     def _create_upstream_oauth_client(self) -> AsyncOAuth2Client:
         """FastMCP's client for code exchange and refresh at CourtListener,
         sending the server's ``User-Agent`` and waiting
-        ``UPSTREAM_TIMEOUT_SECONDS``."""
+        ``UPSTREAM_TIMEOUT_SECONDS`` for answers."""
         client = super()._create_upstream_oauth_client()
         client._client.headers.update(user_agent_header())
-        client._client.timeout = UPSTREAM_TIMEOUT_SECONDS
+        client._client.timeout = httpx2.Timeout(
+            UPSTREAM_TIMEOUT_SECONDS, connect=UPSTREAM_CONNECT_TIMEOUT_SECONDS
+        )
         return client
 
     async def load_access_token(self, token: str) -> AccessToken | None:
