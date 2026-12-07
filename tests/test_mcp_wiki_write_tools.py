@@ -1,5 +1,6 @@
 """Tests for the wiki tools that create and edit pages."""
 
+import json
 import logging
 
 import pytest
@@ -124,6 +125,11 @@ class TestApplyEdits:
             apply_edits("foo", [{"old": old, "new": "x"}])
 
 
+def message(result) -> str:
+    """The `message` of a proposing tool's JSON result."""
+    return json.loads(result.content[0].text)["message"]
+
+
 @pytest.mark.asyncio
 class TestPropose:
     async def test_proposes_without_saving(self, sign_in, wiki):
@@ -132,7 +138,7 @@ class TestPropose:
         )
         assert saves(wiki) == []
         assert wiki.gets == [("pages/eng/deploys", {"raw": "true"})]
-        assert "nothing is saved" in result.content[0].text
+        assert "nothing is saved" in message(result)
         assert "token" not in result.content[0].text
         assert proposal["new_source"] == "# Deploys\n\nShip on Wednesdays.\n"
         assert proposal["old_source"] == PAGE["content"]
@@ -252,7 +258,7 @@ class TestCreate:
         )
         proposal = result.meta[PROPOSAL_META_KEY]
         assert saves(wiki) == []
-        assert "Create" in result.content[0].text
+        assert "Create" in message(result)
         assert proposal["action"] == "create"
         assert proposal["path"] == "eng"
         assert proposal["new_preview"] == "<p># Deploys</p>"
@@ -540,7 +546,7 @@ class TestFinalNewline:
 async def test_a_removed_rule_counts_as_a_removed_line(sign_in, wiki):
     wiki.page = PAGE | {"content": "a\n---\nb\n"}
     result, proposal = await propose({"content": "a\nb\n"})
-    assert "removes 1 lines" in result.content[0].text
+    assert "removes 1 lines" in message(result)
     assert "\n----\n" in f"\n{proposal['diff']}\n"
 
 

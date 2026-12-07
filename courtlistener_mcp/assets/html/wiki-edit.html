@@ -369,6 +369,25 @@
         : `the proposed edit to ${proposal.path}`;
     }
 
+    // A tool result's text, as the tool sent it.
+    function rawText(result) {
+      return ((result && result.content) || [])
+        .map((c) => c.text || "").join("\n");
+    }
+
+    // What a tool result says: the `error` or `message` of its JSON, or,
+    // for an error raised as plain text, that text.
+    function resultText(result) {
+      const text = rawText(result);
+      try {
+        const data = JSON.parse(text);
+        if (data && typeof data === "object") {
+          return data.error || data.message || text;
+        }
+      } catch (e) {}
+      return text;
+    }
+
     function setStatus(text, cls = "") {
       $("status").textContent = text;
       $("status").className = `status ${cls}`;
@@ -406,12 +425,12 @@
           name: "wiki_confirm_edit",
           arguments: { token: proposal.token },
         });
-        const text = (result.content || []).map((c) => c.text || "").join("\n");
         let page = null;
         if (!result.isError) {
-          try { page = JSON.parse(text); } catch (e) {}
+          try { page = JSON.parse(rawText(result)); } catch (e) {}
         }
         if (!page || !(page.revision || page.path)) {
+          const text = resultText(result);
           setStatus(text || "The wiki refused the change.", "error");
           if (text.endsWith(RETRY_HINT)) {
             setButtons(true);
@@ -446,9 +465,8 @@
         return;
       }
       // An error, or a message such as "reconnect to use the wiki".
-      const text = ((result && result.content) || [])
-        .map((c) => c.text || "").join("\n");
-      $("waiting").textContent = text || "The change couldn't be proposed.";
+      $("waiting").textContent =
+        resultText(result) || "The change couldn't be proposed.";
     };
     app.onhostcontextchanged = (ctx) => {
       if (ctx && ctx.theme) document.documentElement.dataset.theme = ctx.theme;

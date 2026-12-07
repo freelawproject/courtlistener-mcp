@@ -16,7 +16,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     store_proposal,
     without_nulls,
 )
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
 class WikiCreatePageTool(WikiTool):
@@ -115,7 +115,11 @@ class WikiCreatePageTool(WikiTool):
             f"show it, and they can create the page in the wiki: {url}"
         )
         return ToolResult(
-            content=[TextContent(type="text", text=summary)],
+            content=[
+                TextContent(
+                    type="text", text=dump_result({"message": summary})
+                )
+            ],
             meta={
                 PROPOSAL_META_KEY: {
                     "action": "create",

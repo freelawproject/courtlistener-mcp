@@ -27,7 +27,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     with_final_newline_of,
     without_nulls,
 )
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.tools.base import WikiTool, dump_result
 
 
 class WikiEditPageTool(WikiTool):
@@ -220,7 +220,11 @@ class WikiEditPageTool(WikiTool):
             f"they can make the edit in the wiki: {url}"
         )
         return ToolResult(
-            content=[TextContent(type="text", text=summary)],
+            content=[
+                TextContent(
+                    type="text", text=dump_result({"message": summary})
+                )
+            ],
             meta={
                 PROPOSAL_META_KEY: {
                     "action": "edit",
