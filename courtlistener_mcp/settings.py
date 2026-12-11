@@ -155,16 +155,8 @@ settings = Settings()
 REDIS_SOCKET_TIMEOUT_SECONDS = 5
 REDIS_CONNECT_TIMEOUT_SECONDS = 5
 
-# The scopes a sign-in needs before the wiki tools will call the wiki.
-WIKI_SCOPES = ("wiki", "profile", "email")
-
-# Legacy MCP clients that are unable to request the needed wiki scopes.
-WIKI_TOOLS_EXCLUDED_CLIENTS: frozenset[str] = frozenset(
-    {
-        "hYpWm7HA64HnqF3LimQSw22VwT7ZgnbIepfjInbe",  # Legacy ChatGPT
-        "rmfqZfHRXRKia9dA4JDXKjkCXLviRpmtNPWUNifz",  # Legacy Gemini Enterprise
-    }
-)
+# The scopes a sign-in needs to edit the wiki; the wiki's own WIKI_SCOPES.
+WIKI_EDIT_SCOPES = frozenset({"openid", "wiki", "email"})
 
 # Session-scoped state (query pagination, citation jobs) lives this long.
 SESSION_TTL_SECONDS = 3600  # 1 hour

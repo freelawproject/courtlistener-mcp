@@ -65,7 +65,7 @@ from courtlistener_mcp.metrics import (
     refresh_token_reuse_seconds,
 )
 from courtlistener_mcp.session import LockState, get_session
-from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID, TokenKind
+from courtlistener_mcp.tokens import TokenKind
 
 logger = logging.getLogger(__name__)
 
@@ -128,26 +128,10 @@ class CourtListenerOAuthProxy(OAuthProxy):
         """Tokens this server issued, plus, until CourtListener stops issuing
         to clients directly, CourtListener tokens presented as bearers."""
         if (access := await super().load_access_token(token)) is not None:
-            return self.with_mcp_client(token, cast(AccessToken, access))
+            return cast(AccessToken, access)
         if token_issuer(token) == "mcp":
             return None
         return await self.courtlistener_verifier.verify_token(token)
-
-    def with_mcp_client(self, token: str, access: AccessToken) -> AccessToken:
-        """Put the MCP client that holds *token* back on *access*.
-
-        For a token it issued, the proxy returns the upstream verification,
-        whose client is this server's own CourtListener application; the
-        client the token was issued to is only in the JWT. If that can't
-        be read, the client is ``UNKNOWN_CLIENT_ID``."""
-        client_id = None
-        try:
-            client_id = self.jwt_issuer.verify_token(token).get("client_id")
-        except Exception as exc:
-            logger.warning("could not re-read an issued token: %s", exc)
-        return access.model_copy(
-            update={"client_id": str(client_id or UNKNOWN_CLIENT_ID)}
-        )
 
     # Duplicate refreshes get the tokens their twin was issued, as proposed in
     # https://github.com/PrefectHQ/fastmcp/issues/4901, and a rotated refresh

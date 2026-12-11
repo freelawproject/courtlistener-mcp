@@ -34,12 +34,11 @@ from courtlistener_mcp.metrics import (
     count_client_disconnect,
     render_metrics,
 )
-from courtlistener_mcp.server.middleware import WikiToolAccess
+from courtlistener_mcp.server.middleware import ToolScopeAccess
 from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import RedisSession, get_session
 from courtlistener_mcp.settings import (
     OPENAI_APPS_CHALLENGE_TOKEN,
-    WIKI_TOOLS_EXCLUDED_CLIENTS,
     settings,
 )
 from courtlistener_mcp.tools import MCP_TOOLS
@@ -68,7 +67,7 @@ def create_mcp_server(auth: AuthProvider | None = None) -> FastMCP:
         ],
         tools=list(MCP_TOOLS.values()),
         auth=auth,
-        middleware=[WikiToolAccess(WIKI_TOOLS_EXCLUDED_CLIENTS)],
+        middleware=[ToolScopeAccess()],
         # Tools validate their own arguments; see MCPTool.validate_arguments.
         strict_input_validation=False,
     )

@@ -31,11 +31,11 @@ from courtlistener_mcp.lib.wiki_edits import (
     with_final_newline_of,
     without_nulls,
 )
-from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
-from courtlistener_mcp.tools.base import WikiTool, dump_result
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES, WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.tools.base import MCPTool, dump_result
 
 
-class WikiProposeEditTool(WikiTool):
+class WikiProposeEditTool(MCPTool):
     """Propose an edit to a Free Law Project wiki page you're allowed to
     edit. The user reviews it and saves it; nothing is saved by this tool.
 
@@ -66,7 +66,7 @@ class WikiProposeEditTool(WikiTool):
         open_world_hint=False,
     )
     meta: dict | None = WIKI_EDIT_VIEW.tool_meta()
-    writes = True
+    required_scopes = WIKI_EDIT_SCOPES
 
     def get_input_schema(self) -> dict:
         return {
@@ -117,7 +117,7 @@ class WikiProposeEditTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> ToolResult:
+    async def call(self, arguments: dict) -> ToolResult:
         wiki_oauth_token()
         arguments = without_nulls(arguments)
         changeable = ("edits", "content", "title", *DATA_SOURCE_FIELDS)

@@ -1,63 +1,41 @@
-"""MCP middleware: keeps the wiki tools hidden from sign-ins that can't
-use them."""
+"""MCP middleware: keeps tools from sign-ins without their required
+scopes."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import Any
 
-from fastmcp.exceptions import ToolError
+from fastmcp.server.dependencies import get_access_token
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 
-from courtlistener_mcp.lib.wiki import oauth_sign_in
-from courtlistener_mcp.tokens import UNKNOWN_CLIENT_ID
+from courtlistener_mcp.exceptions import SentryExemptToolError
+from courtlistener_mcp.metrics import record_tool_call
+from courtlistener_mcp.tokens import TokenKind
 from courtlistener_mcp.tools import MCP_TOOLS
-from courtlistener_mcp.tools.base import WikiTool
 
-WIKI_TOOL_NAMES = frozenset(
-    name for name, tool in MCP_TOOLS.items() if isinstance(tool, WikiTool)
-)
-
-# The wiki tools that write as the user, which need an OAuth sign-in: an
-# API token or a stdio session can only read the wiki.
-WIKI_WRITE_TOOL_NAMES = frozenset(
-    name
-    for name, tool in MCP_TOOLS.items()
-    if isinstance(tool, WikiTool) and tool.writes
+# Starts the refusal for an OAuth sign-in without a tool's scopes; the
+# review view looks for it (RECONNECT_MESSAGE in wiki-edit.html).
+RECONNECT_MESSAGE = (
+    "Please disconnect and reconnect the CourtListener connector"
 )
 
 
-class WikiToolAccess(Middleware):
-    """Hide the wiki tools from, and refuse their calls for, the OAuth
-    clients in *excluded*, and OAuth sessions whose client is unknown (so a
-    blocked client can't cache a tool list before its id is known). API
-    token and stdio sessions keep the tools that read the wiki, which they
-    read as the public, but not those that write.
-    """
+def denied_tools() -> frozenset[str]:
+    """The tools whose ``required_scopes`` the current sign-in lacks.
 
-    def __init__(self, excluded: Collection[str]) -> None:
-        self.excluded = frozenset(excluded)
+    API token and stdio sessions have no OAuth scopes beyond ``api``, so
+    they never get a tool that requires one."""
+    token = get_access_token()
+    scopes = frozenset(token.scopes) if token is not None else frozenset()
+    return frozenset(
+        name
+        for name, tool in MCP_TOOLS.items()
+        if not tool.required_scopes <= scopes
+    )
 
-    def is_excluded(self) -> bool:
-        """Whether the current request's client may not use the wiki tools."""
-        token = oauth_sign_in()
-        if token is None:
-            return False
-        return (
-            token.client_id == UNKNOWN_CLIENT_ID
-            or token.client_id in self.excluded
-        )
 
-    @staticmethod
-    def reads_only() -> bool:
-        """Whether the current request's sign-in can only read the wiki."""
-        return oauth_sign_in() is None
-
-    def hidden(self) -> frozenset[str]:
-        """The wiki tools the current request's sign-in may not use."""
-        if self.is_excluded():
-            return WIKI_TOOL_NAMES
-        if self.reads_only():
-            return WIKI_WRITE_TOOL_NAMES
-        return frozenset()
+class ToolScopeAccess(Middleware):
+    """Hide the tools a sign-in lacks the scopes for, and refuse their
+    calls from a client that listed them while it still had the scopes."""
 
     async def on_list_tools(
         self,
@@ -65,21 +43,21 @@ class WikiToolAccess(Middleware):
         call_next: CallNext[Any, Sequence[Any]],
     ) -> Sequence[Any]:
         tools = await call_next(context)
-        hidden = self.hidden()
-        return [tool for tool in tools if tool.name not in hidden]
+        denied = denied_tools()
+        return [tool for tool in tools if tool.name not in denied]
 
     async def on_call_tool(
         self,
         context: MiddlewareContext[Any],
         call_next: CallNext[Any, Any],
     ) -> Any:
-        if context.message.name in self.hidden():
-            if self.is_excluded():
-                raise ToolError(
-                    "The wiki tools are not available to this client."
-                )
-            raise ToolError(
-                "Editing the wiki needs an OAuth sign-in to this server, "
-                "not an API token."
+        name = context.message.name
+        if name not in denied_tools():
+            return await call_next(context)
+        await record_tool_call(name, "missing_scopes")
+        token = get_access_token()
+        if token is None or token.claims.get("token_kind") == TokenKind.API:
+            raise SentryExemptToolError(
+                f"`{name}` needs an OAuth sign-in to this server."
             )
-        return await call_next(context)
+        raise SentryExemptToolError(f"{RECONNECT_MESSAGE} to use `{name}`.")

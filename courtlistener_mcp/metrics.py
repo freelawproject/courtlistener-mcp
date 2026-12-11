@@ -123,6 +123,7 @@ OUTCOMES = (
     "validation_error",
     "session_data_not_found",
     "unauthorized",
+    "missing_scopes",
     "rate_limited",
     "api_error",
     "store_unavailable",

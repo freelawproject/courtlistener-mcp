@@ -1,6 +1,6 @@
 """The Free Law Project wiki: its API client (reads, and writes as the
-user), and what the wiki tools share (scope checks, page paths and
-tidying, schema properties)."""
+user), and what the wiki tools share (page paths and tidying, schema
+properties)."""
 
 from datetime import UTC, datetime
 from typing import Any
@@ -15,7 +15,7 @@ from courtlistener_mcp.exceptions import (
     WikiAPIError,
 )
 from courtlistener_mcp.lib.user_agent import user_agent_header
-from courtlistener_mcp.settings import WIKI_SCOPES, settings
+from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
 
 
@@ -209,29 +209,12 @@ def with_refusal_facts(detail: str, error: dict) -> str:
     return detail
 
 
-MISSING_WIKI_SCOPES_MESSAGE = (
-    "Please disconnect and reconnect the CourtListener connector to access "
-    "the wiki."
-)
-
-
 # The `page` argument of the wiki's paginated list and search endpoints.
 WIKI_PAGE_PROPERTY = {
     "type": "integer",
     "minimum": 1,
     "description": "Page of results to return (default 1).",
 }
-
-
-def missing_wiki_scopes() -> bool:
-    """Whether the request's OAuth sign-in lacks a scope the wiki needs.
-
-    API token and stdio sessions have no scopes; they read the wiki as
-    the public, as ``wiki_get`` sends them without a credential."""
-    token = oauth_sign_in()
-    if token is None:
-        return False
-    return not set(WIKI_SCOPES) <= set(token.scopes)
 
 
 def wiki_page_url(path: str) -> str:

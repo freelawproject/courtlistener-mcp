@@ -4,10 +4,10 @@ from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.exceptions import WikiAPIError
 from courtlistener_mcp.lib.wiki import page_path, tidy_page, wiki_get
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.tools.base import MCPTool
 
 
-class WikiReadPageTool(WikiTool):
+class WikiReadPageTool(MCPTool):
     """Read one Free Law Project wiki page as Markdown.
 
     `path` is the page's `path` from `wiki_list_pages` or `wiki_search`,
@@ -59,7 +59,7 @@ class WikiReadPageTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict:
         path = page_path(arguments["path"], self.name)
         params = {"raw": "true"} if arguments.get("raw") else {}
         try:

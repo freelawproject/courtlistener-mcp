@@ -26,10 +26,11 @@ from courtlistener_mcp.lib.wiki_edits import (
     save_may_succeed_later,
 )
 from courtlistener_mcp.session import get_session
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES
+from courtlistener_mcp.tools.base import MCPTool
 
 
-class WikiConfirmEditTool(WikiTool):
+class WikiConfirmEditTool(MCPTool):
     """Save a new wiki page or an edit the user approved in the review
     view.
 
@@ -45,7 +46,7 @@ class WikiConfirmEditTool(WikiTool):
         open_world_hint=True,
     )
     meta: dict | None = app_tool_meta()
-    writes = True
+    required_scopes = WIKI_EDIT_SCOPES
 
     def get_input_schema(self) -> dict:
         return {
@@ -55,7 +56,7 @@ class WikiConfirmEditTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict:
         token = arguments["token"]
         try:
             proposal = await get_session().pop_wiki_edit(token)

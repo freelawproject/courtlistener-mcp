@@ -6,10 +6,10 @@ from courtlistener_mcp.lib.wiki import (
     wiki_get,
     wiki_page_params,
 )
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.tools.base import MCPTool
 
 
-class WikiListPagesTool(WikiTool):
+class WikiListPagesTool(MCPTool):
     """List the Free Law Project wiki pages you can read.
 
     Returns each page's `path` (pass it to `wiki_read_page`), title,
@@ -37,6 +37,6 @@ class WikiListPagesTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict:
         data = await wiki_get("pages/", **wiki_page_params(arguments))
         return tidy_listing(data, "pages", arguments)

@@ -7,11 +7,11 @@ from courtlistener_mcp.exceptions import (
 from courtlistener_mcp.lib.views import app_tool_meta
 from courtlistener_mcp.lib.wiki_edits import TOKEN_PROPERTY
 from courtlistener_mcp.session import get_session
-from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
-from courtlistener_mcp.tools.base import WikiTool
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES, WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.tools.base import MCPTool
 
 
-class WikiDiscardEditTool(WikiTool):
+class WikiDiscardEditTool(MCPTool):
     """Drop a proposed wiki change the user discarded in the review view,
     so the view can't save it if it's shown again.
 
@@ -28,7 +28,7 @@ class WikiDiscardEditTool(WikiTool):
         open_world_hint=False,
     )
     meta: dict | None = app_tool_meta()
-    writes = True
+    required_scopes = WIKI_EDIT_SCOPES
 
     def get_input_schema(self) -> dict:
         return {
@@ -38,7 +38,7 @@ class WikiDiscardEditTool(WikiTool):
             "additionalProperties": False,
         }
 
-    async def call_wiki(self, arguments: dict) -> dict:
+    async def call(self, arguments: dict) -> dict:
         """Says whether there was a proposal to drop (``discarded``), and
         whether a try to save it may have gone through (``maybe_saved``),
         so the view doesn't tell the user nothing was saved when that's

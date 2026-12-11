@@ -4,130 +4,131 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastmcp.exceptions import ToolError
+from prometheus_client import REGISTRY
 
+from courtlistener_mcp.exceptions import SentryExemptToolError
+from courtlistener_mcp.lib.web import asset_path
 from courtlistener_mcp.server.middleware import (
-    WIKI_TOOL_NAMES,
-    WIKI_WRITE_TOOL_NAMES,
-    WikiToolAccess,
+    RECONNECT_MESSAGE,
+    ToolScopeAccess,
+    denied_tools,
 )
-from courtlistener_mcp.tokens import NO_CLIENT_ID, UNKNOWN_CLIENT_ID, TokenKind
+from courtlistener_mcp.tokens import TokenKind
+from courtlistener_mcp.tools import MCP_TOOLS
 from tests.helpers import access_token
 
+EDIT_SCOPES = ["openid", "api", "wiki", "email"]
+WRITE_TOOLS = {
+    "wiki_propose_edit",
+    "wiki_propose_new_page",
+    "wiki_confirm_edit",
+    "wiki_discard_edit",
+}
 
-class TestWikiToolAccess:
-    @pytest.fixture
-    def as_session(self, monkeypatch):
-        def as_session(token):
+
+@pytest.fixture
+def as_session(monkeypatch):
+    def as_session(token):
+        for module in ("server.middleware", "metrics"):
             monkeypatch.setattr(
-                "courtlistener_mcp.lib.wiki.get_access_token",
-                lambda: token,
+                f"courtlistener_mcp.{module}.get_access_token", lambda: token
             )
 
-        return as_session
-
-    @pytest.fixture
-    def client(self, as_session):
-        def client(client_id):
-            as_session(
-                None
-                if client_id is None
-                else access_token(client_id=client_id)
-            )
-
-        return client
-
-    @pytest.mark.parametrize("excluded", [set(), {"chatgpt"}])
-    def test_an_oauth_session_with_an_unknown_client_is_excluded(
-        self, client, excluded
-    ):
-        """Until its id is known, a session could be a blocked client
-        caching its tool list, so it doesn't get the wiki tools."""
-        client(UNKNOWN_CLIENT_ID)
-        assert WikiToolAccess(excluded).is_excluded()
-
-    @pytest.mark.parametrize("client_id", [NO_CLIENT_ID, UNKNOWN_CLIENT_ID])
-    def test_an_api_token_session_is_never_excluded(
-        self, as_session, client_id
-    ):
-        as_session(access_token(TokenKind.API, client_id=client_id))
-        assert not WikiToolAccess({client_id}).is_excluded()
-
-    async def test_hides_the_wiki_tools_from_an_excluded_client(self, client):
-        client("chatgpt")
-        tools = [
-            SimpleNamespace(name="search"),
-            SimpleNamespace(name="wiki_search"),
-        ]
-        listed = await WikiToolAccess({"chatgpt"}).on_list_tools(
-            None, AsyncMock(return_value=tools)
-        )
-        assert [tool.name for tool in listed] == ["search"]
-
-    @pytest.mark.parametrize("client_id", ["claude", None])
-    async def test_lists_them_for_everyone_else(self, client, client_id):
-        client(client_id)
-        tools = [SimpleNamespace(name="wiki_search")]
-        listed = await WikiToolAccess({"chatgpt"}).on_list_tools(
-            None, AsyncMock(return_value=tools)
-        )
-        assert listed == tools
-
-    async def test_refuses_an_excluded_clients_wiki_call(self, client):
-        client("chatgpt")
-        context = SimpleNamespace(message=SimpleNamespace(name="wiki_search"))
-        call_next = AsyncMock()
-        with pytest.raises(ToolError):
-            await WikiToolAccess({"chatgpt"}).on_call_tool(context, call_next)
-        call_next.assert_not_awaited()
-
-    async def test_lets_its_other_calls_through(self, client):
-        client("chatgpt")
-        context = SimpleNamespace(message=SimpleNamespace(name="search"))
-        call_next = AsyncMock(return_value="ok")
-        assert (
-            await WikiToolAccess({"chatgpt"}).on_call_tool(context, call_next)
-            == "ok"
-        )
+    return as_session
 
 
-class TestWikiWriteTools:
-    @pytest.fixture(params=["stdio", "api-token"])
-    def reads_only(self, request, monkeypatch):
-        token = (
-            None if request.param == "stdio" else access_token(TokenKind.API)
-        )
-        monkeypatch.setattr(
-            "courtlistener_mcp.lib.wiki.get_access_token",
-            lambda: token,
-        )
+def counted(tool):
+    labels = {"tool": tool, "outcome": "missing_scopes", "credential": "oauth"}
+    return REGISTRY.get_sample_value("mcp_tool_calls_total", labels) or 0.0
 
-    async def test_are_hidden_from_a_session_that_can_only_read(
-        self, reads_only
-    ):
-        tools = [
-            SimpleNamespace(name="wiki_search"),
-            SimpleNamespace(name="wiki_propose_edit"),
-            SimpleNamespace(name="wiki_confirm_edit"),
-        ]
-        listed = await WikiToolAccess(set()).on_list_tools(
-            None, AsyncMock(return_value=tools)
-        )
-        assert [tool.name for tool in listed] == ["wiki_search"]
 
-    async def test_are_refused_to_it(self, reads_only):
-        context = SimpleNamespace(
-            message=SimpleNamespace(name="wiki_propose_new_page")
-        )
-        call_next = AsyncMock()
-        with pytest.raises(ToolError, match="OAuth"):
-            await WikiToolAccess(set()).on_call_tool(context, call_next)
-        call_next.assert_not_awaited()
+def listing():
+    return [SimpleNamespace(name=name) for name in MCP_TOOLS]
 
-    def test_cover_every_wiki_tool_that_writes(self):
-        assert WIKI_WRITE_TOOL_NAMES <= WIKI_TOOL_NAMES
-        assert {
-            name
-            for name in WIKI_TOOL_NAMES
-            if "propose" in name or "_edit" in name
-        } == WIKI_WRITE_TOOL_NAMES
+
+async def call(name, call_next):
+    context = SimpleNamespace(message=SimpleNamespace(name=name))
+    return await ToolScopeAccess().on_call_tool(context, call_next)
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        access_token(scopes=["openid", "api"]),
+        access_token(scopes=["openid", "api", "wiki"]),
+        access_token(scopes=["api", "wiki", "profile", "email"]),
+        access_token(TokenKind.API),
+        None,
+    ],
+    ids=[
+        "oauth-without-wiki",
+        "oauth-partial",
+        "oauth-without-openid",
+        "api-token",
+        "stdio",
+    ],
+)
+async def test_hides_the_tools_a_sign_in_lacks_the_scopes_for(
+    as_session, token
+):
+    as_session(token)
+    listed = await ToolScopeAccess().on_list_tools(
+        None, AsyncMock(return_value=listing())
+    )
+    assert {tool.name for tool in listed} == set(MCP_TOOLS) - WRITE_TOOLS
+    assert {"wiki_search", "wiki_read_page", "wiki_list_pages"} <= {
+        tool.name for tool in listed
+    }
+
+
+async def test_lists_every_tool_for_a_sign_in_with_the_scopes(as_session):
+    as_session(access_token(scopes=EDIT_SCOPES))
+    assert denied_tools() == frozenset()
+    listed = await ToolScopeAccess().on_list_tools(
+        None, AsyncMock(return_value=listing())
+    )
+    assert [tool.name for tool in listed] == list(MCP_TOOLS)
+
+
+async def test_refuses_a_call_without_the_scopes(as_session):
+    """A client can call a tool it listed before it lost the scopes."""
+    as_session(access_token(scopes=["openid", "api"]))
+    call_next = AsyncMock()
+    before = counted("wiki_propose_edit")
+    with pytest.raises(SentryExemptToolError) as exc:
+        await call("wiki_propose_edit", call_next)
+    assert str(exc.value).startswith(RECONNECT_MESSAGE)
+    call_next.assert_not_awaited()
+    assert counted("wiki_propose_edit") == before + 1
+
+
+@pytest.mark.parametrize("token", [access_token(TokenKind.API), None])
+async def test_tells_an_api_token_or_stdio_session_it_needs_oauth(
+    as_session, token
+):
+    as_session(token)
+    call_next = AsyncMock()
+    with pytest.raises(SentryExemptToolError, match="needs an OAuth sign-in"):
+        await call("wiki_confirm_edit", call_next)
+    call_next.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["search", "wiki_search", "not_a_tool"])
+async def test_lets_other_calls_through(as_session, name):
+    as_session(access_token(scopes=["openid", "api"]))
+    call_next = AsyncMock(return_value="ok")
+    assert await call(name, call_next) == "ok"
+
+
+async def test_lets_a_call_with_the_scopes_through(as_session):
+    as_session(access_token(scopes=EDIT_SCOPES))
+    call_next = AsyncMock(return_value="ok")
+    assert await call("wiki_propose_edit", call_next) == "ok"
+
+
+def test_the_view_looks_for_the_reconnect_message():
+    html = asset_path("html/wiki-edit.html").read_text()
+    view_message = html.split('const RECONNECT_MESSAGE = "', 1)[1].split(
+        '"', 1
+    )[0]
+    assert view_message == RECONNECT_MESSAGE

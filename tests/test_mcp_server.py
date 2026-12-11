@@ -20,7 +20,6 @@ from mcp.types import ToolAnnotations
 import courtlistener_mcp.auth.store as storage_mod
 import courtlistener_mcp.server.main as server_mod
 from courtlistener_mcp.server.main import create_mcp_server
-from courtlistener_mcp.server.middleware import WIKI_WRITE_TOOL_NAMES
 from courtlistener_mcp.server.prompts import GLOBAL_INSTRUCTIONS
 from courtlistener_mcp.session import (
     set_session,
@@ -40,9 +39,11 @@ class TestListTools:
         async with Client(create_mcp_server()) as client:
             listed = await client.list_tools()
 
-        # Less the wiki write tools, which a stdio session can't use.
+        # Less the tools that need OAuth scopes, which stdio lacks.
         assert [tool.name for tool in listed] == [
-            name for name in MCP_TOOLS if name not in WIKI_WRITE_TOOL_NAMES
+            name
+            for name, tool in MCP_TOOLS.items()
+            if not tool.required_scopes
         ]
         for tool in listed:
             registered = MCP_TOOLS[tool.name]
@@ -180,9 +181,11 @@ class TestHttpApp:
                 "get_endpoint_schema", {"endpoint_id": "courts"}
             )
 
-        # Less the wiki write tools, which an API token can't use.
+        # Less the tools that need OAuth scopes, which an API token lacks.
         assert [tool.name for tool in listed] == [
-            name for name in MCP_TOOLS if name not in WIKI_WRITE_TOOL_NAMES
+            name
+            for name, tool in MCP_TOOLS.items()
+            if not tool.required_scopes
         ]
         assert "id" in json.loads(result.content[0].text)["properties"]
 

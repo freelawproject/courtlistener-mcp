@@ -126,13 +126,9 @@ def user_key() -> str:
 
 
 def wiki_edit_key(token: str) -> str:
-    """Where the current user's proposed wiki change *token* is kept. It's
-    scoped to the OAuth client too, so a token that leaked from one app's
-    conversation can't be used from another app of the same user's. The
+    """Where the current user's proposed wiki change *token* is kept. The
     token is hashed, so it isn't in the key that monitoring records."""
-    access_token = get_access_token()
-    client = access_token.client_id if access_token is not None else ""
-    return f"mcp:{user_key()}:wiki-edit:{hmac_hex(client)}:{hmac_hex(token)}"
+    return f"mcp:{user_key()}:wiki-edit:{hmac_hex(token)}"
 
 
 def wiki_edit_discarded_key(token: str) -> str:
