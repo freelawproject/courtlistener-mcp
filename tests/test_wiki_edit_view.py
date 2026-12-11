@@ -20,6 +20,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     RETRY_HINT,
 )
 from courtlistener_mcp.server.middleware import RECONNECT_MESSAGE
+from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -64,7 +65,7 @@ def proposal(**changes) -> dict:
         "action": "edit",
         "token": "t" * 32,
         "expires_at": 0,
-        "expires_in": 1800,
+        "expires_in": WIKI_EDIT_TTL_SECONDS,
         "path": "eng/deploys",
         "url": "https://wiki.free.law/c/eng/deploys",
         "title": "Deploys",
@@ -265,7 +266,7 @@ class TestSave:
         view.show(answers={"wiki_confirm_edit": [kept]})
         view.click("save")
         assert view.enabled("save")
-        view.page.clock.run_for(1800 * 1000)
+        view.page.clock.run_for(WIKI_EDIT_TTL_SECONDS * 1000)
         assert "may have gone through" in view.status()
         assert "may have saved it" in view.model()[-1]
 
@@ -275,7 +276,7 @@ class TestSave:
         )
         view.show(answers={"wiki_confirm_edit": [kept]})
         view.click("save")
-        view.page.clock.run_for(1800 * 1000)
+        view.page.clock.run_for(WIKI_EDIT_TTL_SECONDS * 1000)
         assert view.status() == (
             "This proposal has expired. Ask for it to be proposed again."
         )
@@ -357,14 +358,27 @@ def test_expiring_during_a_save_leaves_the_answer_to_the_save(view):
         f"{RETRY_HINT}"
     )
     # The second try is still out when the proposal expires, then saves it.
-    late = {"delay": 1801 * 1000, "result": SAVED}
+    late = {"delay": (WIKI_EDIT_TTL_SECONDS + 1) * 1000, "result": SAVED}
     view.show(answers={"wiki_confirm_edit": [kept, late]})
     view.click("save")
     view.page.click("#save")
-    view.page.clock.run_for(1802 * 1000)
+    view.page.clock.run_for((WIKI_EDIT_TTL_SECONDS + 2) * 1000)
     view.page.wait_for_function(
         "() => document.querySelector('#status').textContent.startsWith('Saved')"
     )
     assert view.status() == "Saved as revision 4."
     assert len(view.model()) == 1
     assert "revision 4" in view.model()[0]
+
+
+def test_a_fresh_proposal_isnt_expired_by_the_browsers_own_timer(browser):
+    # On the browser's real clock: a timer too long for it fires at once.
+    page = browser.new_page()
+    page.set_content(view_html())
+    page.wait_for_function("() => window.app !== undefined")
+    view = View(page)
+    view.show()
+    page.wait_for_timeout(300)
+    assert view.enabled("save")
+    assert view.status() == ""
+    page.close()
