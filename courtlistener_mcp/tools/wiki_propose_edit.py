@@ -16,6 +16,7 @@ from courtlistener_mcp.lib.wiki import (
     wiki_page_url,
 )
 from courtlistener_mcp.lib.wiki_edits import (
+    OLD_VIEW_MAX_EXPIRES_IN,
     PROPOSAL_META_KEY,
     apply_edits,
     checked_change,
@@ -292,7 +293,9 @@ class WikiProposeEditTool(MCPTool):
                     # timed the expiry itself: without these it shows a
                     # proposal as expired at once. The view ignores them.
                     "expires_at": expires_at,
-                    "expires_in": WIKI_EDIT_TTL_SECONDS,
+                    "expires_in": min(
+                        WIKI_EDIT_TTL_SECONDS, OLD_VIEW_MAX_EXPIRES_IN
+                    ),
                     "path": path,
                     "url": url,
                     "title": page["title"],

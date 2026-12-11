@@ -22,6 +22,12 @@ from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 # the model, so the confirmation token stays out of the model's reach.
 PROPOSAL_META_KEY = "courtlistener/wikiEditProposal"
 
+# The longest lifetime told to a copy of the review view that a host
+# cached from when the view timed the expiry itself: its browser timer
+# fires at once for a delay over 2**31 - 1 ms, about 24.8 days. The
+# server alone decides what has expired, so this limits nothing else.
+OLD_VIEW_MAX_EXPIRES_IN = 24 * 86400
+
 # A confirmation token: ``secrets.token_urlsafe(TOKEN_BYTES)``.
 TOKEN_BYTES = 24
 TOKEN_PROPERTY = {"type": "string", "pattern": "^[A-Za-z0-9_-]{32}$"}

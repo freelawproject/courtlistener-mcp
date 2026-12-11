@@ -23,6 +23,7 @@ from courtlistener_mcp.lib.wiki import page_path, with_refusal_facts
 from courtlistener_mcp.lib.wiki_edits import (
     GONE_MESSAGE,
     MAYBE_SAVED_MESSAGE,
+    OLD_VIEW_MAX_EXPIRES_IN,
     PROPOSAL_META_KEY,
     RETRY_HINT,
     apply_edits,
@@ -339,10 +340,13 @@ def test_the_view_reads_the_proposal_under_its_key():
 async def test_an_older_copy_of_the_view_is_still_sent_the_expiry(
     sign_in, wiki
 ):
-    # It sets a timer from these, which fires at once without them.
+    # It sets a timer from it, which fires at once without it, or if
+    # it's longer than a browser timer can hold.
     _, proposal = await propose({"content": "new"})
-    assert proposal["expires_in"] == WIKI_EDIT_TTL_SECONDS
-    assert proposal["expires_in"] * 1000 < 2**31
+    assert proposal["expires_in"] == min(
+        WIKI_EDIT_TTL_SECONDS, OLD_VIEW_MAX_EXPIRES_IN
+    )
+    assert OLD_VIEW_MAX_EXPIRES_IN * 1000 < 2**31
 
 
 CREATE = {
@@ -749,7 +753,8 @@ class TestStoreOutage:
     ):
         set_session(UnavailableSession({"pop"}))
         _, proposal = await propose({"content": "new"})
-        with pytest.raises(SessionStoreError, match="within 7 days"):
+        days = WIKI_EDIT_TTL_SECONDS // 86400
+        with pytest.raises(SessionStoreError, match=f"within {days} days"):
             await WikiDiscardEditTool().call({"token": proposal["token"]})
 
     async def test_a_proposal_that_cant_be_read_can_be_saved_again(
