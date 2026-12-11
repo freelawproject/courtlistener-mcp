@@ -4,6 +4,7 @@ and the /metrics route."""
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, call
 
+import httpx
 import pytest
 from fastmcp.exceptions import ToolError
 from prometheus_client import REGISTRY
@@ -150,6 +151,7 @@ class TestOutcomeFor:
             error_outcome(SessionDataNotFoundError("m", "t", "a")),
             error_outcome(UnauthorizedToolError("m", "t")),
             error_outcome(UpstreamCourtListenerError("m", "t", "503")),
+            error_outcome(UpstreamCourtListenerError("m", "t", "timeout")),
             error_outcome(SessionStoreToolError("m", "t")),
             error_outcome(RuntimeError()),
         }
@@ -179,6 +181,23 @@ class TestToolCallCounter:
         with pytest.raises(UpstreamCourtListenerError):
             await run_fake_tool(api_error(503), "metrics_503_tool")
         assert _count("metrics_503_tool", "upstream_error") == before + 1
+
+    async def test_read_timeout_counts_timeout(self):
+        before = _count("metrics_timeout_tool", "timeout")
+        with pytest.raises(UpstreamCourtListenerError):
+            await run_fake_tool(httpx.ReadTimeout(""), "metrics_timeout_tool")
+        assert _count("metrics_timeout_tool", "timeout") == before + 1
+
+    async def test_connect_timeout_counts_upstream_error(self):
+        before = _count("metrics_connect_timeout_tool", "upstream_error")
+        with pytest.raises(UpstreamCourtListenerError):
+            await run_fake_tool(
+                httpx.ConnectTimeout(""), "metrics_connect_timeout_tool"
+            )
+        assert (
+            _count("metrics_connect_timeout_tool", "upstream_error")
+            == before + 1
+        )
 
     async def test_unknown_tool_is_not_counted(self):
         result = await call_tool("no_such_tool", {})

@@ -73,10 +73,14 @@ class SessionStoreToolError(ToolError):
 
 
 class UpstreamCourtListenerError(ToolError):
-    """The upstream CL request failed: 5xx or transport error."""
+    """The upstream CL request failed. ``status`` is the HTTP status of a
+    5xx, ``"timeout"`` (logged as a warning) or ``"connection"``."""
 
     def __init__(self, message: str, tool_name: str, status: str) -> None:
-        super().__init__(message)
+        timeout = status == "timeout"
+        super().__init__(
+            message, log_level=logging.WARNING if timeout else logging.ERROR
+        )
         self.tool_name = tool_name
         self.status = status
 
