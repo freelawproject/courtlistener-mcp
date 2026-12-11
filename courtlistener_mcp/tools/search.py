@@ -8,9 +8,11 @@ from courtlistener_mcp.lib.results import (
     collect_results,
     filter_results_by_fields,
     normalize_fields,
+    omit_result_fields,
     prepare_count,
     prepare_has_more_str,
     prepare_query_id,
+    search_omit_fields,
 )
 from courtlistener_mcp.lib.schema import num_results_property, prepare_filter
 from courtlistener_mcp.settings import DEFAULT_NUM_RESULTS
@@ -68,6 +70,15 @@ class SearchTool(MCPTool):
                 ),
             },
             "num_results": num_results_property(),
+            "include_parties": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Include the attorney, firm and party lists (and their "
+                    "ids) on docket and RECAP results. They can be very "
+                    "large."
+                ),
+            },
         }
         for filter_name, filter in list(search_properties.items()):
             # Add the valid types to the description
@@ -98,17 +109,24 @@ class SearchTool(MCPTool):
         async with self.get_client() as client:
             fields = normalize_fields(arguments.pop("fields", None))
             num_results = arguments.pop("num_results", DEFAULT_NUM_RESULTS)
+            include_parties = arguments.pop("include_parties", False)
+            omit_fields = search_omit_fields(
+                arguments.get("type"), fields, include_parties
+            )
 
             response = client.search.list(**arguments)
             results = await collect_results(response, num_results)
             add_opinion_ids(results)
 
-            query_id = await prepare_query_id(response, fields=fields)
+            query_id = await prepare_query_id(
+                response, fields=fields, omit_fields=omit_fields
+            )
             current_page = await response.get_current_page()
             count = prepare_count(current_page.count, query_id)
             filtered_results, missing_fields = filter_results_by_fields(
                 results, fields
             )
+            omit_result_fields(filtered_results, omit_fields)
 
             outputs = {
                 "query_id": query_id,
