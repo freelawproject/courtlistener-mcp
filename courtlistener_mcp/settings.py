@@ -164,9 +164,7 @@ SESSION_TTL_SECONDS = 3600  # 1 hour
 # How long a cached document lives in the session store (shared across users).
 DOCUMENT_TTL_SECONDS = 3600  # 1 hour
 
-# How long a proposed wiki change waits for the user to save it. Keep it
-# under 24 days: the review view sets a browser timer for it, and a timer
-# longer than 2**31 - 1 ms fires at once.
+# How long a proposed wiki change waits for the user to save it.
 WIKI_EDIT_TTL_SECONDS = 7 * 86400  # 7 days
 
 # How long each day's active-user set is kept.

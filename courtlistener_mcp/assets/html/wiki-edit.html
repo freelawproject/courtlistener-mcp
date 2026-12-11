@@ -198,8 +198,6 @@
     // Whether a try may have saved it: its answer was lost, the server
     // said it may have, or it failed in a way the view doesn't know.
     let maybeSaved = false;
-    // Whether a save is out, waiting for the server's answer.
-    let saving = false;
 
     function line(text, cls) {
       const span = document.createElement("span");
@@ -276,27 +274,6 @@
       const base = p.action === "create" ? `${p.url}/` : p.url;
       renderPreview($("new-preview"), p.new_preview, base);
       renderPreview($("old-preview"), p.old_preview, base);
-      // Once the proposal expires, Save can't work. Timed from when the
-      // result arrived, since this machine's clock may be off; a view
-      // reopened later from the conversation finds out from the server.
-      const left = p.expires_in != null
-        ? p.expires_in * 1000
-        : p.expires_at * 1000 - Date.now();
-      if (left <= 0) expire();
-      else setTimeout(expire, left);
-    }
-
-    function expire() {
-      if (finished) return;
-      finish();
-      // A save still out reports how it went, expiry included.
-      if (saving) return;
-      if (maybeSaved) {
-        setStatus("This proposal has expired, and an earlier try to save it may have gone through. Check the page before asking for it to be proposed again.");
-        tellModel(`The user tried to save ${what()}, and a try may have saved it, but the proposal expired before it could be tried again to find out. Read the page to see whether it was saved before proposing it again.`);
-        return;
-      }
-      setStatus("This proposal has expired. Ask for it to be proposed again.");
     }
 
     // Only links with these schemes are kept in a preview or opened.
@@ -476,7 +453,7 @@
       $("status").className = `status ${cls}`;
     }
 
-    // Once the proposal is finished with (saved, discarded, expired), the
+    // Once the proposal is finished with (saved, discarded or gone), the
     // buttons stay off.
     function setButtons(enabled) {
       $("save").disabled = !enabled || finished;
@@ -523,7 +500,6 @@
       setButtons(false);
       setStatus("Saving…");
       let result;
-      saving = true;
       try {
         result = await app.callServerTool({
           name: "wiki_confirm_edit",
@@ -532,17 +508,9 @@
       } catch (e) {
         // The save may have gone through and only its answer been lost.
         maybeSaved = true;
-        if (finished) {
-          // It expired while this try was out, so it can't be tried again.
-          setStatus("This proposal has expired, but the answer to the last try to save it was lost, so it may have been saved. Check the page before asking for it to be proposed again.");
-          await tellModel(`The user tried to save ${what()}, but the answer was lost and the proposal has since expired, so it may or may not have been saved. Read the page to see whether it was saved before proposing it again.`);
-          return;
-        }
         setButtons(true);
         setStatus(`Couldn't hear back from the server (${e.message || e}). It may have been saved. You can try again: if it was, you'll be told it's no longer waiting.`, "error");
         return;
-      } finally {
-        saving = false;
       }
       const data = result.isError ? null : resultData(result);
       if (data && data.path) {
@@ -558,29 +526,14 @@
       if (text.startsWith(RECONNECT_MESSAGE)) {
         // Refused before the proposal was taken, so it can be saved once
         // the sign-in is put right.
-        setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
+        setStatus(text || "The change couldn't be saved.", "error");
         setButtons(true);
         return;
       }
       if (text.startsWith(MAYBE_SAVED_MESSAGE)) maybeSaved = true;
       if (text.endsWith(RETRY_HINT)) {
-        if (!finished) {
-          setStatus(text, "error");
-          setButtons(true);
-          return;
-        }
-        // It expired while this try was out, so there's no second try.
-        if (maybeSaved) {
-          setStatus("The proposal expired while it was being saved, and a try may have saved it. Check the page before asking for it to be proposed again.", "error");
-          await tellModel(`The user tried to save ${what()}, and a try may have saved it, but the proposal expired before it could be tried again to find out. Read the page to see whether it was saved before proposing it again.`);
-          return;
-        }
-        // The error without its "you can try again" ending.
-        let failure = text.slice(0, -RETRY_HINT.length)
-          .replace(/(The change is kept, so|If it's still there,|;)\s*$/, "").trim();
-        if (failure && !/[.!?]$/.test(failure)) failure += ".";
-        setStatus(`${failure} The proposal has since expired, so it can't be tried again. Ask for it to be proposed again.`, "error");
-        await tellModel(`The user tried to save ${what()}, but it failed (${failure}), and the proposal expired before it could be tried again. Nothing was saved; propose it again if the user still wants it.`);
+        setStatus(text, "error");
+        setButtons(true);
         return;
       }
       if (text.startsWith(GONE_MESSAGE)) {
@@ -607,18 +560,9 @@
       // mid-deploy, say): the proposal may still be waiting, so Save stays,
       // but whether this try reached the wiki isn't known.
       maybeSaved = true;
-      setStatus(`${text || "The change couldn't be saved."}${expiredNote()}`, "error");
+      setStatus(text || "The change couldn't be saved.", "error");
       setButtons(true);
     });
-
-    // Said after an error that leaves Save on, if the proposal expired
-    // while that try was out (setButtons then keeps Save off).
-    function expiredNote() {
-      if (!finished) return "";
-      return maybeSaved
-        ? " The proposal has since expired, and that try may have saved it. Check the page before asking for it to be proposed again."
-        : " The proposal has since expired. Ask for it to be proposed again.";
-    }
 
     // *promise*, or a rejection once *ms* have passed without it settling.
     function within(promise, ms) {
