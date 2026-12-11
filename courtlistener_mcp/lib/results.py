@@ -8,6 +8,17 @@ from courtlistener.async_client.resource import AsyncResourceIterator
 from courtlistener_mcp.session import get_session, make_id
 from courtlistener_mcp.settings import DEFAULT_NUM_RESULTS
 
+# Left out of docket and RECAP search results unless `include_parties`.
+PARTY_LIST_FIELDS = (
+    "attorney",
+    "attorney_id",
+    "firm",
+    "firm_id",
+    "party",
+    "party_id",
+)
+PARTY_LIST_SEARCH_TYPES = ("d", "r")
+
 
 def normalize_fields(fields):
     """Accept comma- or space-separated `fields` strings."""
@@ -31,13 +42,17 @@ async def collect_results(
 
 
 async def prepare_query_id(
-    response: AsyncResourceIterator, fields: list[str] | None = None
+    response: AsyncResourceIterator,
+    fields: list[str] | None = None,
+    omit_fields: list[str] | None = None,
 ) -> str:
     """Store the query response and return a short UUID query ID."""
     query_id = make_id()
     data: dict = {"response": await response.dump()}
     if fields is not None:
         data["fields"] = fields
+    if omit_fields:
+        data["omit_fields"] = omit_fields
     await get_session().store_query(query_id, data)
     return query_id
 
@@ -63,6 +78,24 @@ def filter_results_by_fields(
         for r in results
     ]
     return filtered, missing
+
+
+def search_omit_fields(
+    search_type: str | None, fields: list[str] | None, include_parties: bool
+) -> list[str]:
+    """Return the fields to leave out of search results."""
+    if include_parties or fields or search_type not in PARTY_LIST_SEARCH_TYPES:
+        return []
+    return list(PARTY_LIST_FIELDS)
+
+
+def omit_result_fields(
+    results: list[dict], omit_fields: list[str] | None
+) -> None:
+    """Drop *omit_fields* from each result, in place."""
+    for result in results:
+        for key in omit_fields or ():
+            result.pop(key, None)
 
 
 def prepare_count(count: int | str | None, query_id: str) -> int | str | None:
