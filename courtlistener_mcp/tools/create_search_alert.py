@@ -36,7 +36,11 @@ class CreateSearchAlertTool(MCPTool):
                     "description": (
                         "Search query as a URL query string "
                         '(e.g. "q=test&court=scotus") or a structured dict '
-                        '(e.g. {"q": "test", "court": "scotus"}).'
+                        '(e.g. {"q": "test", "court": "scotus"}). '
+                        "The alert's type is the query's `type`, defaulting "
+                        'to "o" (opinions); "oa" is oral arguments. For a '
+                        'RECAP query (`type` "r" or "d"), `alert_type` '
+                        "sets it instead."
                     ),
                 },
                 "rate": {
@@ -50,12 +54,11 @@ class CreateSearchAlertTool(MCPTool):
                 },
                 "alert_type": {
                     "type": "string",
-                    "enum": ["o", "r", "d", "oa"],
+                    "enum": ["r", "d"],
                     "description": (
-                        "Optional alert type matching the search `type` in "
-                        'the query: "o" (opinion), "r" (recap), '
-                        '"d" (docket), or "oa" (oral argument). '
-                        "If omitted, the server infers it from the query."
+                        'Required for a RECAP query (`type` "r" or "d") and '
+                        'used only for one: "d" alerts on new cases only, '
+                        '"r" on new cases and filings.'
                     ),
                 },
             },
