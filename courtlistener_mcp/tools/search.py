@@ -105,14 +105,13 @@ class SearchTool(MCPTool):
 
             query_id = await prepare_query_id(response, fields=fields)
             current_page = await response.get_current_page()
-            count = prepare_count(current_page.count, query_id)
             filtered_results, missing_fields = filter_results_by_fields(
                 results, fields
             )
 
             outputs = {
                 "query_id": query_id,
-                "count": count,
+                **prepare_count(current_page.count, query_id),
                 "results": filtered_results,
             }
 

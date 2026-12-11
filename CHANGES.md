@@ -9,6 +9,7 @@ Features:
 
 Changes:
 - A proposed wiki edit or new page now waits 90 days for the user to save it, instead of 30 minutes. The review view keeps no clock of its own: a proposal that has expired is refused when the user clicks Save.
+- `count` in `search` and `call_endpoint` results is now always a number or `null`. When the API defers the count, it is `null` and a separate `count_hint` says to use `get_counts` with the `query_id`, instead of `count` holding that instruction.
 
 Fixes:
 -
