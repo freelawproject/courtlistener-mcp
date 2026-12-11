@@ -22,12 +22,6 @@ from courtlistener_mcp.settings import WIKI_EDIT_TTL_SECONDS
 # the model, so the confirmation token stays out of the model's reach.
 PROPOSAL_META_KEY = "courtlistener/wikiEditProposal"
 
-# The longest lifetime told to a copy of the review view that a host
-# cached from when the view timed the expiry itself: its browser timer
-# fires at once for a delay over 2**31 - 1 ms, about 24.8 days. The
-# server alone decides what has expired, so this limits nothing else.
-OLD_VIEW_MAX_EXPIRES_IN = 24 * 86400
-
 # A confirmation token: ``secrets.token_urlsafe(TOKEN_BYTES)``.
 TOKEN_BYTES = 24
 TOKEN_PROPERTY = {"type": "string", "pattern": "^[A-Za-z0-9_-]{32}$"}
@@ -132,9 +126,10 @@ def checked_text(
     return value
 
 
-async def store_proposal(proposal: dict) -> tuple[str, int]:
+async def store_proposal(proposal: dict) -> str:
     """Keep *proposal* for the user to review, under a new single-use
-    token; returns the token and when the proposal expires."""
+    token, which is returned. It's kept with when it expires, so a save
+    that fails can put it back for only the time it had left."""
     token = secrets.token_urlsafe(TOKEN_BYTES)
     expires_at = int(time.time()) + WIKI_EDIT_TTL_SECONDS
     try:
@@ -146,7 +141,7 @@ async def store_proposal(proposal: dict) -> tuple[str, int]:
             "The change couldn't be kept for review just now. Try again "
             "in a moment."
         ) from exc
-    return token, expires_at
+    return token
 
 
 def checked_change(

@@ -23,7 +23,6 @@ from courtlistener_mcp.lib.wiki import page_path, with_refusal_facts
 from courtlistener_mcp.lib.wiki_edits import (
     GONE_MESSAGE,
     MAYBE_SAVED_MESSAGE,
-    OLD_VIEW_MAX_EXPIRES_IN,
     PROPOSAL_META_KEY,
     RETRY_HINT,
     apply_edits,
@@ -334,19 +333,6 @@ def test_only_the_review_view_can_confirm():
 def test_the_view_reads_the_proposal_under_its_key():
     html = asset_path("html/wiki-edit.html").read_text()
     assert f'const PROPOSAL_KEY = "{PROPOSAL_META_KEY}";' in html
-
-
-@pytest.mark.asyncio
-async def test_an_older_copy_of_the_view_is_still_sent_the_expiry(
-    sign_in, wiki
-):
-    # It sets a timer from it, which fires at once without it, or if
-    # it's longer than a browser timer can hold.
-    _, proposal = await propose({"content": "new"})
-    assert proposal["expires_in"] == min(
-        WIKI_EDIT_TTL_SECONDS, OLD_VIEW_MAX_EXPIRES_IN
-    )
-    assert OLD_VIEW_MAX_EXPIRES_IN * 1000 < 2**31
 
 
 CREATE = {
