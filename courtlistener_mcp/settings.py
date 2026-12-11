@@ -165,7 +165,7 @@ SESSION_TTL_SECONDS = 3600  # 1 hour
 DOCUMENT_TTL_SECONDS = 3600  # 1 hour
 
 # How long a proposed wiki change waits for the user to save it.
-WIKI_EDIT_TTL_SECONDS = 30 * 60  # 30 minutes
+WIKI_EDIT_TTL_SECONDS = 90 * 86400  # 90 days
 
 # How long each day's active-user set is kept.
 ACTIVE_USERS_TTL_SECONDS = 60 * 86400  # 60 days

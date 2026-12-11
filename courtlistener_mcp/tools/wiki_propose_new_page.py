@@ -21,7 +21,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     stored_content,
     without_nulls,
 )
-from courtlistener_mcp.settings import WIKI_EDIT_SCOPES, WIKI_EDIT_TTL_SECONDS
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES
 from courtlistener_mcp.tools.base import MCPTool, dump_result
 
 
@@ -122,7 +122,7 @@ class WikiProposeNewPageTool(MCPTool):
         )
         content = stored_content(preview, content)
 
-        token, expires_at = await store_proposal(
+        token = await store_proposal(
             {
                 "action": "create",
                 "directory": directory,
@@ -150,9 +150,6 @@ class WikiProposeNewPageTool(MCPTool):
                 PROPOSAL_META_KEY: {
                     "action": "create",
                     "token": token,
-                    "expires_at": expires_at,
-                    # Seconds left, for a view whose clock may be off.
-                    "expires_in": WIKI_EDIT_TTL_SECONDS,
                     "path": directory,
                     "url": url,
                     "title": title,
