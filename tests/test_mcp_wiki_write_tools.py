@@ -335,6 +335,16 @@ def test_the_view_reads_the_proposal_under_its_key():
     assert f'const PROPOSAL_KEY = "{PROPOSAL_META_KEY}";' in html
 
 
+@pytest.mark.asyncio
+async def test_an_older_copy_of_the_view_is_still_sent_the_expiry(
+    sign_in, wiki
+):
+    # It sets a timer from these, which fires at once without them.
+    _, proposal = await propose({"content": "new"})
+    assert proposal["expires_in"] == WIKI_EDIT_TTL_SECONDS
+    assert proposal["expires_in"] * 1000 < 2**31
+
+
 CREATE = {
     "directory": "eng/",
     "title": "Deploys",

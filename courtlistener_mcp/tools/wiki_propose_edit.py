@@ -31,7 +31,7 @@ from courtlistener_mcp.lib.wiki_edits import (
     with_final_newline_of,
     without_nulls,
 )
-from courtlistener_mcp.settings import WIKI_EDIT_SCOPES
+from courtlistener_mcp.settings import WIKI_EDIT_SCOPES, WIKI_EDIT_TTL_SECONDS
 from courtlistener_mcp.tools.base import MCPTool, dump_result
 
 
@@ -245,7 +245,7 @@ class WikiProposeEditTool(MCPTool):
                 if "\r\n" in stored
                 else new_source
             )
-        token = await store_proposal(proposal)
+        token, expires_at = await store_proposal(proposal)
         # A big page's diff takes a while; it's worked out off the event
         # loop, so other requests aren't kept waiting.
         diff_lines = await asyncio.to_thread(
@@ -288,6 +288,11 @@ class WikiProposeEditTool(MCPTool):
                 PROPOSAL_META_KEY: {
                     "action": "edit",
                     "token": token,
+                    # For a copy of the view a host cached from when it
+                    # timed the expiry itself: without these it shows a
+                    # proposal as expired at once. The view ignores them.
+                    "expires_at": expires_at,
+                    "expires_in": WIKI_EDIT_TTL_SECONDS,
                     "path": path,
                     "url": url,
                     "title": page["title"],

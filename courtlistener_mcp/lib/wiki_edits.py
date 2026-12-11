@@ -126,10 +126,9 @@ def checked_text(
     return value
 
 
-async def store_proposal(proposal: dict) -> str:
+async def store_proposal(proposal: dict) -> tuple[str, int]:
     """Keep *proposal* for the user to review, under a new single-use
-    token, which is returned. It's kept with when it expires, so a save
-    that fails can put it back for only the time it had left."""
+    token; returns the token and when the proposal expires."""
     token = secrets.token_urlsafe(TOKEN_BYTES)
     expires_at = int(time.time()) + WIKI_EDIT_TTL_SECONDS
     try:
@@ -141,7 +140,7 @@ async def store_proposal(proposal: dict) -> str:
             "The change couldn't be kept for review just now. Try again "
             "in a moment."
         ) from exc
-    return token
+    return token, expires_at
 
 
 def checked_change(
