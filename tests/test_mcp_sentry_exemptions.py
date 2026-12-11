@@ -9,6 +9,7 @@ Upstream 5xx always reports.
 """
 
 import json
+import logging
 import sys
 from unittest.mock import AsyncMock, MagicMock
 
@@ -125,6 +126,52 @@ class TestRunErrorClassification:
         with pytest.raises(UpstreamCourtListenerError) as excinfo:
             await run_fake_tool(error)
         assert excinfo.value.status == "connection"
+        assert excinfo.value.log_level == logging.ERROR
+
+    async def test_upstream_5xx_leaves_out_the_body(self):
+        error = api_error(
+            504, "<html><body>504 Gateway Time-out</body></html>"
+        )
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await run_fake_tool(error)
+        assert str(excinfo.value) == (
+            "CourtListener API error: HTTP 504 Gateway Timeout."
+        )
+        assert excinfo.value.status == "504"
+
+    async def test_upstream_5xx_keeps_a_json_body(self):
+        detail = {"detail": "Internal Server Error. Please try again later."}
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await run_fake_tool(api_error(500, detail))
+        assert (
+            str(excinfo.value)
+            == f"CourtListener API error: HTTP 500: {detail}"
+        )
+
+    async def test_unknown_5xx_gives_the_status_alone(self):
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await run_fake_tool(api_error(599, "<html></html>"))
+        assert str(excinfo.value) == "CourtListener API error: HTTP 599."
+
+    async def test_timeout_raises_typed_error(self):
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await run_fake_tool(httpx.ReadTimeout(""))
+        assert excinfo.value.status == "timeout"
+        assert str(excinfo.value) == "CourtListener took too long to respond."
+        assert excinfo.value.log_level == logging.WARNING
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectTimeout(""),
+            httpx.PoolTimeout(""),
+            httpx.WriteTimeout(""),
+        ],
+    )
+    async def test_other_timeouts_stay_connection_errors(self, error):
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await run_fake_tool(error)
+        assert excinfo.value.status == "connection"
 
     async def test_wiki_error_raises_typed_error(self):
         error = WikiAPIError("The wiki has no page you can read.", "404")
@@ -179,6 +226,49 @@ class TestRunErrorClassification:
             "opinion_id": 7,
             "error": "Nothing here.",
         }
+
+
+class TestThroughTheClient:
+    """CourtListener's answers through the real API client."""
+
+    @pytest.fixture
+    def serve(self, monkeypatch):
+        real = httpx.AsyncClient
+        monkeypatch.setenv("COURTLISTENER_API_TOKEN", "env-api-token")
+
+        def serve(handler):
+            monkeypatch.setattr(
+                httpx,
+                "AsyncClient",
+                lambda **kw: real(
+                    transport=httpx.MockTransport(handler), **kw
+                ),
+            )
+
+        return serve
+
+    async def get_docket(self):
+        await MCP_TOOLS["get_endpoint_item"].run(
+            {"endpoint_id": "dockets", "item_id": 1}
+        )
+
+    async def test_html_error_page_stays_out_of_the_error(self, serve):
+        page = "<html><body><h1>504 Gateway Time-out</h1></body></html>"
+        serve(lambda request: httpx.Response(504, html=page))
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await self.get_docket()
+        assert str(excinfo.value) == (
+            "CourtListener API error: HTTP 504 Gateway Timeout."
+        )
+
+    async def test_timeout_is_a_tool_error(self, serve):
+        def handler(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        serve(handler)
+        with pytest.raises(UpstreamCourtListenerError) as excinfo:
+            await self.get_docket()
+        assert excinfo.value.status == "timeout"
 
 
 class TestBeforeSend:

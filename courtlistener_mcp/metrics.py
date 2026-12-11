@@ -128,6 +128,7 @@ OUTCOMES = (
     "api_error",
     "store_unavailable",
     "upstream_error",
+    "timeout",
     "error",
 )
 
@@ -141,7 +142,7 @@ def error_outcome(exc: BaseException) -> str:
     if isinstance(exc, UnauthorizedToolError):
         return "unauthorized"
     if isinstance(exc, UpstreamCourtListenerError):
-        return "upstream_error"
+        return "timeout" if exc.status == "timeout" else "upstream_error"
     if isinstance(exc, SessionStoreToolError):
         return "store_unavailable"
     if isinstance(exc, WikiToolError):

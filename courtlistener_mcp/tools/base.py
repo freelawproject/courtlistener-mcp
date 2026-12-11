@@ -349,6 +349,12 @@ class MCPTool(Tool):
             ) from exc
         except SessionStoreError as exc:
             raise SessionStoreToolError(str(exc), tool_name=self.name) from exc
+        except httpx.ReadTimeout as exc:
+            raise UpstreamCourtListenerError(
+                "CourtListener took too long to respond.",
+                tool_name=self.name,
+                status="timeout",
+            ) from exc
         except httpx.HTTPError as exc:
             raise UpstreamCourtListenerError(
                 f"Upstream CourtListener request failed: {exc}",
@@ -400,8 +406,14 @@ class MCPTool(Tool):
                 "https://donate.free.law/forms/membership"
             )
         if exc.status_code >= 500:
+            message = f"CourtListener API error: {exc}"
+            # A body that isn't JSON is often an HTML error page.
+            if isinstance(exc.detail, str):
+                reason = httpx.codes.get_reason_phrase(exc.status_code)
+                status = f"HTTP {exc.status_code} {reason}".rstrip()
+                message = f"CourtListener API error: {status}."
             return UpstreamCourtListenerError(
-                f"CourtListener API error: {exc}",
+                message,
                 tool_name=self.name,
                 status=str(exc.status_code),
             )
