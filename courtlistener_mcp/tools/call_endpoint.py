@@ -71,11 +71,10 @@ class CallEndpointTool(MCPTool):
             results = await collect_results(response, num_results)
             query_id = await prepare_query_id(response)
             current_page = await response.get_current_page()
-            count = prepare_count(current_page.count, query_id)
 
             outputs = {
                 "query_id": query_id,
-                "count": count,
+                **prepare_count(current_page.count, query_id),
                 "results": results,
             }
 
