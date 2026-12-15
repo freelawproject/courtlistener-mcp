@@ -8,7 +8,7 @@ Features:
 -
 
 Changes:
--
+- A proposed wiki edit or new page now waits 90 days for the user to save it, instead of 30 minutes. The review view keeps no clock of its own: a proposal that has expired is refused when the user clicks Save.
 
 Fixes:
 -

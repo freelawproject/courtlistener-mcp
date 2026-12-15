@@ -63,8 +63,6 @@ def proposal(**changes) -> dict:
     return {
         "action": "edit",
         "token": "t" * 32,
-        "expires_at": 0,
-        "expires_in": 1800,
         "path": "eng/deploys",
         "url": "https://wiki.free.law/c/eng/deploys",
         "title": "Deploys",
@@ -256,29 +254,28 @@ class TestSave:
         assert "revision 4" in view.model()[-1]
         assert not view.enabled("save")
 
-    def test_a_kept_save_that_may_have_saved_then_expiring_says_so(self, view):
+    def test_a_save_after_it_expired(self, view):
+        view.show(answers={"wiki_confirm_edit": [GONE]})
+        view.click("save")
+        assert view.status().startswith(
+            "This change is no longer waiting to be saved. It expired,"
+        )
+        assert "no longer waiting" in view.model()[-1]
+        assert not view.enabled("save")
+
+    def test_a_kept_save_that_expires_before_the_next_try(self, view):
         kept = error(
             f"{MAYBE_SAVED_MESSAGE}. The wiki couldn't take the change (HTTP "
             f"502): Bad Gateway. If it was, saving again will say so. "
             f"{RETRY_HINT}"
         )
-        view.show(answers={"wiki_confirm_edit": [kept]})
+        view.show(answers={"wiki_confirm_edit": [kept, GONE]})
         view.click("save")
         assert view.enabled("save")
-        view.page.clock.run_for(1800 * 1000)
-        assert "may have gone through" in view.status()
-        assert "may have saved it" in view.model()[-1]
-
-    def test_a_kept_save_that_cant_have_saved_then_expiring(self, view):
-        kept = error(
-            f"The wiki refused the change (HTTP 429): Slow down. {RETRY_HINT}"
-        )
-        view.show(answers={"wiki_confirm_edit": [kept]})
         view.click("save")
-        view.page.clock.run_for(1800 * 1000)
-        assert view.status() == (
-            "This proposal has expired. Ask for it to be proposed again."
-        )
+        assert "may have gone through" in view.status()
+        assert "may have gone through" in view.model()[-1]
+        assert not view.enabled("save")
 
     def test_a_lost_answer_then_gone_may_have_saved(self, view):
         view.show(
@@ -349,22 +346,3 @@ class TestDiscard:
         view.click("save")
         view.click("discard")
         assert "may have gone through" in view.status()
-
-
-def test_expiring_during_a_save_leaves_the_answer_to_the_save(view):
-    kept = error(
-        f"{MAYBE_SAVED_MESSAGE}. Down. If it was, saving again will say so. "
-        f"{RETRY_HINT}"
-    )
-    # The second try is still out when the proposal expires, then saves it.
-    late = {"delay": 1801 * 1000, "result": SAVED}
-    view.show(answers={"wiki_confirm_edit": [kept, late]})
-    view.click("save")
-    view.page.click("#save")
-    view.page.clock.run_for(1802 * 1000)
-    view.page.wait_for_function(
-        "() => document.querySelector('#status').textContent.startsWith('Saved')"
-    )
-    assert view.status() == "Saved as revision 4."
-    assert len(view.model()) == 1
-    assert "revision 4" in view.model()[0]
