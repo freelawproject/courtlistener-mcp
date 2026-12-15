@@ -168,6 +168,9 @@ HOSTILE = [
     '<img srcset="https://evil.test/1x.png 1x">',
     '<table background="https://evil.test/t.png"><tr><td>x</td></tr></table>',
     '<div style="position: fixed; inset: 0; z-index: 9">cover</div>',
+    # The wiki's stylesheet is in the preview, and so are its utility
+    # classes, which the wiki lets a page put on a span.
+    '<span class="fixed inset-0 z-50 block">cover</span>',
     '<p onclick="window.pwned = 6" onmouseover="window.pwned = 7">p</p>',
     '<math><mi xlink:href="javascript:window.pwned = 8">m</mi></math>',
     '<template><img src=x onerror="window.pwned = 9"></template>',
@@ -176,7 +179,84 @@ HOSTILE = [
 ]
 
 
+# As the wiki renders a page: a heading, an alert, a {% tabs %} group of two
+# panels, a code block and a button link.
+WIKI_PAGE = """
+<h2 id="steps">Steps</h2>
+<div class="markdown-alert markdown-alert-note">
+<p class="markdown-alert-title">Note</p>
+<p>Takes five minutes.</p>
+</div>
+<div class="content-tabs">
+<div class="content-tab-panel" data-label="macOS"><p>Use Homebrew.</p></div>
+<div class="content-tab-panel" data-label="Linux"><p>Use apt.</p></div>
+</div>
+<pre><code class="language-python">def deploy(): return 1</code></pre>
+<p><a href="https://free.law/x" class="btn btn-primary">Open</a></p>
+"""
+
+# What the new preview shows of WIKI_PAGE.
+INSPECT_PREVIEW = """() => {
+  const root = document.querySelector('#new-preview').shadowRoot;
+  const style = (selector) => getComputedStyle(root.querySelector(selector));
+  return {
+    headingRule: style('h2').borderBottomWidth,
+    alertRule: style('.markdown-alert-note').borderLeftWidth,
+    highlighted: root.querySelectorAll('pre code [class^="hljs-"]').length,
+    tabs: [...root.querySelectorAll('[role="tab"]')].map(t => t.textContent),
+    hidden: [...root.querySelectorAll('.content-tab-panel')]
+      .map(panel => panel.hidden),
+    copyButton: style('.copy-code-btn').display,
+  };
+}"""
+
+
 class TestPreview:
+    def test_a_preview_is_styled_and_enhanced_as_on_the_wiki(self, view):
+        """The wiki's stylesheet and scripts, copied into the view, do to a
+        preview what they do to the page."""
+        view.show(proposal(new_preview=WIKI_PAGE))
+        view.page.click('.tab[data-tab="new-preview"]')
+        found = view.page.evaluate(INSPECT_PREVIEW)
+        # Rules only the wiki's stylesheet has.
+        assert found["headingRule"] == "1px"
+        assert found["alertRule"] == "4px"
+        # Its script highlighted the code and built the tab bar.
+        assert found["highlighted"] > 0
+        assert found["tabs"] == ["macOS", "Linux"]
+        assert found["hidden"] == [False, True]
+        assert found["copyButton"] == "none"
+        view.page.evaluate(
+            """() => document.querySelector('#new-preview').shadowRoot
+              .querySelectorAll('[role="tab"]')[1].click()"""
+        )
+        assert view.page.evaluate(INSPECT_PREVIEW)["hidden"] == [True, False]
+
+    def test_the_wikis_styles_stay_in_the_preview(self, view):
+        """Its stylesheet resets every element's border and sets its own
+        fonts; none of that reaches the view's own elements."""
+        view.show(proposal(new_preview=WIKI_PAGE))
+        outside = view.page.evaluate(
+            """() => ({
+              saveBorder: getComputedStyle(
+                document.querySelector('#save')).borderTopWidth,
+              heading: getComputedStyle(
+                document.querySelector('#heading')).fontFamily,
+            })"""
+        )
+        assert outside["saveBorder"] == "1px"
+        assert "Charter" not in outside["heading"]
+
+    def test_a_preview_the_wikis_script_chokes_on_still_shows(self, view):
+        view.page.evaluate(
+            "() => { globalThis.enhanceCodeBlocks = () => { throw 1; }; }"
+        )
+        view.show(proposal(new_preview="<p>still here</p>"))
+        assert "still here" in view.page.evaluate(
+            """() => document.querySelector('#new-preview').shadowRoot
+              .querySelector('.content').textContent"""
+        )
+
     def test_hostile_html_runs_loads_and_covers_nothing(self, view):
         view.show(proposal(new_preview="".join(HOSTILE)))
         view.page.click('.tab[data-tab="new-preview"]')

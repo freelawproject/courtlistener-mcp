@@ -1,0 +1,65 @@
+name: Wiki Assets
+
+# The wiki edit review view inlines copies of the wiki's own stylesheets and
+# scripts (courtlistener_mcp/assets/vendor/wiki), so a preview looks as the
+# page does on the wiki. This checks the copies against what the wiki serves
+# in production: on a schedule, since the wiki deploys on its own, and on
+# pull requests that change the copies or the script that makes them.
+
+on:
+  schedule:
+    # Mondays at 13:17 UTC.
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "courtlistener_mcp/assets/vendor/wiki/**"
+      - "scripts/sync_wiki_assets.py"
+      - ".github/workflows/wiki-assets.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Compare With Production
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # The script needs only the standard library.
+      - name: Compare the copies with production
+        id: check
+        run: |
+          set +e
+          python scripts/sync_wiki_assets.py --check
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+
+      # Nobody is watching a scheduled run, so drift (exit 1, not an
+      # outage) is reported in an issue, unless one is already open. Updating the copies is left to a pull
+      # request, so the new files get read before they're used.
+      - name: Open an issue
+        if: failure() && github.event_name == 'schedule' && steps.check.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Update the copies of the wiki's stylesheets and scripts
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "in:title \"$TITLE\"" --json number --jq 'length')
+          if [ "$open" = "0" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" \
+              --body "The wiki now serves stylesheets or scripts that differ from the copies in \`courtlistener_mcp/assets/vendor/wiki\`, which the wiki edit review view uses for its previews.
+
+          Run \`python scripts/sync_wiki_assets.py\`, read the diff, check the review view still looks right, and open a pull request.
+
+          Found by [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+          fi

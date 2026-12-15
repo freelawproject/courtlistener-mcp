@@ -68,76 +68,45 @@
   .status { color: var(--muted); font-size: 0.875rem; margin-right: auto; }
   .status.error { color: var(--del-fg); }
   .status.ok { color: var(--add-fg); }
-  /* Rendered page content; its own styles are in #preview-style. */
+  /* The box a rendered preview sits in. What's inside is styled by the
+     wiki's own stylesheet, in #preview-style. */
   .preview {
-    margin: 12px 0 0; padding: 4px 16px; border: 1px solid var(--border);
-    border-radius: 3px; max-height: 420px; overflow: auto;
-    font-size: 15px; line-height: 1.6; word-wrap: break-word;
-    /* Keeps anything the browser positions on its own inside the box. */
+    margin: 12px 0 0; border: 1px solid var(--border); border-radius: 3px;
+    max-height: 420px; overflow: auto; word-wrap: break-word;
+    /* Keeps anything the page positions on its own inside the box, such
+       as an element given the wiki's "fixed" class. */
     contain: paint;
   }
 </style>
 </head>
 <body>
 
-  <!-- Styles for the rendered previews. Each preview lives in its own
+  <!-- Styles for the rendered previews: the wiki's own stylesheets, as
+       production serves them (copied by scripts/sync_wiki_assets.py),
+       then the few rules the view adds. Each preview lives in its own
        shadow root, so the page's HTML can't reach the view's elements
-       (a heading's id can't take over the Save button's) and the
-       view's styles don't leak into it. -->
+       (a heading's id can't take over the Save button's), the wiki's
+       styles stay off the view, and the view's stay off the page. -->
   <template id="preview-style"><style>
-  a { color: var(--accent); }
-  .unavailable { color: var(--muted); font-style: italic; }
-  .content > :first-child { margin-top: 12px; }
-  h1, h2, h3, h4 { line-height: 1.3; margin: 1.2em 0 0.5em; }
-  h1 { font-size: 1.5em; } h2 { font-size: 1.3em; }
-  h3 { font-size: 1.1em; } h4 { font-size: 1em; }
-  p, ul, ol, table, pre, details { margin: 0.75em 0; }
-  ul, ol { padding-left: 1.5em; }
-  code {
-    background: var(--panel); padding: 0.1em 0.3em; border-radius: 3px;
-    font: 0.9em var(--mono);
+{{ vendor/wiki/css/tailwind_styles.css }}
+{{ vendor/wiki/css/highlight.css }}
+  </style><style>
+  /* The wiki puts its page background on <body>, which a shadow root
+     doesn't have, so it's repeated here. Like the rest of the wiki's
+     styles it follows the device's light or dark setting, not the
+     host's theme: the preview shows the page as the wiki would. */
+  .page { padding: 4px 16px; font-size: 1rem; background: rgb(252 252 253); }
+  @media (prefers-color-scheme: dark) {
+    .page { background: rgb(16 24 40); }
   }
-  pre {
-    background: var(--panel); border: 1px solid var(--border); border-radius: 3px;
-    padding: 8px 12px; white-space: pre-wrap; overflow-x: auto; font: 12px/1.5 var(--mono);
-  }
-  pre code { background: none; padding: 0; }
-  blockquote { margin: 0.75em 0; padding-left: 1em; border-left: 3px solid var(--border); color: var(--muted); }
-  table { border-collapse: collapse; display: block; overflow-x: auto; }
-  th, td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
-  th { background: var(--panel); }
-  hr { border: none; border-top: 1px solid var(--border); }
-  /* The wiki's link buttons, outlined so none can pass for the view's
-     own Save button. */
-  a.btn {
-    display: inline-block; padding: 6px 14px; border-radius: 3px;
-    border: 1px solid var(--accent); text-decoration: none;
-  }
-  .markdown-alert {
-    margin: 1em 0; padding: 8px 14px; border-left: 4px solid var(--alert);
-    border-radius: 0 6px 6px 0;
-    background: color-mix(in srgb, var(--alert) 8%, transparent);
-  }
-  .markdown-alert p { margin: 0.25em 0; }
-  .markdown-alert-title { font-weight: 600; color: var(--alert); }
-  .markdown-alert-note { --alert: #3b82f6; }
-  .markdown-alert-tip { --alert: #22c55e; }
-  .markdown-alert-important { --alert: #a855f7; }
-  .markdown-alert-warning { --alert: #f59e0b; }
-  .markdown-alert-caution { --alert: #ef4444; }
-  /* The wiki's tabs need its scripts, so their panels stack, each under
-     its label. */
-  .content-tab-panel {
-    border: 1px solid var(--border); border-radius: 3px;
-    padding: 0 12px; margin: 0.75em 0;
-  }
-  .content-tab-panel::before {
-    content: attr(data-label); display: block; font-weight: 600;
-    margin: 8px 0 0; color: var(--muted); font-size: 0.875em;
-  }
+  .wiki-content > :first-child { margin-top: 12px; }
+  .unavailable { font-style: italic; opacity: 0.7; }
+  /* The host's sandbox blocks the clipboard. */
+  .copy-code-btn { display: none; }
+  /* Stands in for an image, which the view can't load. */
   .image {
-    display: inline-block; padding: 4px 10px; border: 1px dashed var(--border);
-    border-radius: 3px; color: var(--muted); font-size: 0.875em;
+    display: inline-block; padding: 4px 10px; border: 1px dashed currentColor;
+    border-radius: 3px; font-size: 0.875em; opacity: 0.7;
   }
   </style></template>
   <div class="frame">
@@ -169,6 +138,11 @@
   </main>
   </div>
 
+  <!-- The wiki's own scripts, also copied from production. code-blocks.js
+       highlights code with highlight.js and gives {% tabs %} groups their
+       tab bars; renderPreview calls it on each preview. -->
+  <script>{{ vendor/wiki/js/highlight.min.js }}</script>
+  <script>{{ vendor/wiki/js/code-blocks.js }}</script>
   <script type="module">{{ js/ext-apps-2.1.0.js }}</script>
   <script type="module">
     const PROPOSAL_KEY = "courtlistener/wikiEditProposal";
@@ -337,9 +311,13 @@
     // Markdown task list item) is kept, disabled.
     function renderPreview(host, html, base) {
       const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+      // As on the wiki, whose stylesheet styles what's in .wiki-content.
+      const wrapper = document.createElement("div");
+      wrapper.className = "page";
       const el = document.createElement("div");
-      el.className = "content";
-      root.replaceChildren($("preview-style").content.cloneNode(true), el);
+      el.className = "content wiki-content";
+      wrapper.append(el);
+      root.replaceChildren($("preview-style").content.cloneNode(true), wrapper);
       if (html == null) {
         el.innerHTML = '<p class="unavailable">The wiki couldn\'t render a preview.</p>';
         return;
@@ -389,6 +367,12 @@
         img.replaceWith(link);
       }
       el.append(page);
+      // The wiki's script, run on what's left: it highlights code blocks
+      // and turns each tab group's panels into tabs. The preview is still
+      // there to read if it fails.
+      try {
+        globalThis.enhanceCodeBlocks(el);
+      } catch (e) {}
     }
 
     // A click in a preview reaches here from its shadow root, so the link
