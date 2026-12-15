@@ -7,6 +7,7 @@ from courtlistener_mcp.lib.results import (
     collect_results,
     filter_results_by_fields,
     normalize_fields,
+    omit_result_fields,
     prepare_has_more_str,
 )
 from courtlistener_mcp.lib.schema import num_results_property
@@ -73,15 +74,14 @@ class GetMoreResultsTool(MCPTool):
             results = await collect_results(response, num_results)
             add_opinion_ids(results)
 
-            updated_data = {"response": await response.dump()}
-            fields = query.get("fields")
-            if fields is not None:
-                updated_data["fields"] = fields
-            await get_session().store_query(query_id, updated_data)
+            await get_session().store_query(
+                query_id, {**query, "response": await response.dump()}
+            )
 
             filtered_results, _ = filter_results_by_fields(
-                results, normalize_fields(fields)
+                results, normalize_fields(query.get("fields"))
             )
+            omit_result_fields(filtered_results, query.get("omit_fields"))
 
             outputs = {
                 "query_id": query_id,

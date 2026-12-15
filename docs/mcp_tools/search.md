@@ -5,8 +5,8 @@
 **Search**
 
 - **Source:** `courtlistener_mcp/tools/search.py`
-- **Estimated definition size:** ~2904 tokens (description ~46, input schema ~2784; cl100k_base)
-- **Parameters:** 46 (0 required)
+- **Estimated definition size:** ~2952 tokens (description ~46, input schema ~2832; cl100k_base)
+- **Parameters:** 47 (0 required)
 - **Raw input schema:** [`search.inputs.json`](./search.inputs.json)
 
 ## Description
@@ -39,6 +39,12 @@ Filter which fields are returned. Use the field names as they appear in search r
 integer · optional · default: `20` · minimum: `1` · maximum: `100`
 
 Number of results to return (1-100). Defaults to 20.
+
+### `include_parties`
+
+boolean · optional · default: `false`
+
+Include the attorney, firm and party lists (and their ids) on docket and RECAP results. They can be very large.
 
 ### `type`
 

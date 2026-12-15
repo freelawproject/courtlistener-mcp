@@ -25,6 +25,11 @@
       "maximum": 100,
       "default": 20
     },
+    "include_parties": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include the attorney, firm and party lists (and their ids) on docket and RECAP results. They can be very large."
+    },
     "type": {
       "anyOf": [
         {
