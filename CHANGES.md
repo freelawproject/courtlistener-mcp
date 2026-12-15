@@ -5,7 +5,7 @@
 The following changes are not yet released, but are code complete:
 
 Features:
--
+- Previews in the wiki edit review view are styled by the wiki's own stylesheet and enhanced by its own scripts, so they look as the page does on the wiki: code blocks are highlighted, `{% tabs %}` groups have working tabs, and the view's hand-written approximation of the wiki's styles is gone. The files (the wiki's built stylesheet, its highlight.js theme, highlight.js and `code-blocks.js`) are copied from production, unchanged, into `courtlistener_mcp/assets/vendor/wiki/` and inlined into the view. The new `scripts/sync_wiki_assets.py` lists which files to copy, finds each through the wiki's static manifest and writes it, with its URL and SHA-256, and `--check` only compares; a new workflow runs the check weekly, on Mondays, and on pull requests that touch the copies, and opens an issue when production has moved on. A preview follows the device's light or dark setting, as the wiki does, rather than the host's theme. Previews leave out the wiki's copy buttons, images are still shown as labeled links, and each preview is still confined to its own box and shadow root.
 
 Changes:
 - A proposed wiki edit or new page now waits 90 days for the user to save it, instead of 30 minutes. The review view keeps no clock of its own: a proposal that has expired is refused when the user clicks Save.

@@ -31,3 +31,7 @@
 *.pdf binary
 *.xls binary
 *.wpd binary
+
+# Copies of the wiki's files, kept byte for byte
+# (scripts/sync_wiki_assets.py)
+courtlistener_mcp/assets/vendor/** -text

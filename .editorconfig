@@ -31,3 +31,9 @@ insert_final_newline = ignore
 # Makefiles always use tabs for indentation
 [Makefile]
 indent_style = tab
+
+# Copies of the wiki's files, kept as the wiki serves them
+[courtlistener_mcp/assets/vendor/**]
+indent_style = ignore
+insert_final_newline = ignore
+trim_trailing_whitespace = false

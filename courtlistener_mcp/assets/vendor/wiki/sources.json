@@ -1,0 +1,18 @@
+{
+  "css/highlight.css": {
+    "sha256": "3972f0b0beded15cda32f591c4b83be6d02fc28538a209b0e556eeeb2ac02d85",
+    "url": "https://storage.wiki.free.law/static/css/highlight.7dcd6b2207ec.css"
+  },
+  "css/tailwind_styles.css": {
+    "sha256": "7a860bc842fbf7ffc0c7c40aab9721d7875f62b820c191057369d9d401fc66aa",
+    "url": "https://storage.wiki.free.law/static/css/tailwind_styles.38ebcdbac794.css"
+  },
+  "js/code-blocks.js": {
+    "sha256": "de1aba7388fdbe4a54f11ccdc4395de715e947fe0787ec791958cd9cbcb4679e",
+    "url": "https://storage.wiki.free.law/static/js/code-blocks.816e4be17d9d.js"
+  },
+  "js/highlight.min.js": {
+    "sha256": "c4a399dd6f488bc97a3546e3476747b3e714c99c57b9473154c6fb8d259b9381",
+    "url": "https://storage.wiki.free.law/static/js/highlight.min.e43d5372b616.js"
+  }
+}
