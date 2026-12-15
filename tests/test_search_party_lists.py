@@ -32,7 +32,7 @@ def serve(cl_client, results):
     cl_client.search.list = MagicMock(return_value=FakeIterator(results))
 
 
-@pytest.mark.parametrize("search_type", ["d", "r"])
+@pytest.mark.parametrize("search_type", ["d", "r", "Docket", "Recap"])
 async def test_party_lists_left_out_by_default(cl_client, search_type):
     serve(cl_client, [docket()])
     result = await SearchTool().call({"type": search_type, "q": "Apple"})
@@ -68,7 +68,9 @@ async def test_named_fields_are_kept(cl_client):
     ]
 
 
-@pytest.mark.parametrize("search_type", ["o", "p", "oa", "rd", None])
+@pytest.mark.parametrize(
+    "search_type", ["o", "p", "oa", "rd", "Opinion", "Document", None]
+)
 async def test_other_search_types_are_untouched(cl_client, search_type):
     serve(cl_client, [docket()])
     arguments = {"type": search_type} if search_type else {}

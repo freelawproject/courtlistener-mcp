@@ -110,11 +110,11 @@ class SearchTool(MCPTool):
             fields = normalize_fields(arguments.pop("fields", None))
             num_results = arguments.pop("num_results", DEFAULT_NUM_RESULTS)
             include_parties = arguments.pop("include_parties", False)
+
+            response = client.search.list(**arguments)
             omit_fields = search_omit_fields(
                 arguments.get("type"), fields, include_parties
             )
-
-            response = client.search.list(**arguments)
             results = await collect_results(response, num_results)
             add_opinion_ids(results)
 

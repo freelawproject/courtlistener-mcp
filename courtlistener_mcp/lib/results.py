@@ -4,6 +4,7 @@ calls."""
 import re
 
 from courtlistener.async_client.resource import AsyncResourceIterator
+from courtlistener.models import ENDPOINTS
 
 from courtlistener_mcp.session import get_session, make_id
 from courtlistener_mcp.settings import DEFAULT_NUM_RESULTS
@@ -83,8 +84,16 @@ def filter_results_by_fields(
 def search_omit_fields(
     search_type: str | None, fields: list[str] | None, include_parties: bool
 ) -> list[str]:
-    """Return the fields to leave out of search results."""
-    if include_parties or fields or search_type not in PARTY_LIST_SEARCH_TYPES:
+    """Return the fields to leave out of search results.
+
+    *search_type* is the `type` the client accepted, which may be a
+    display name such as "Docket".
+    """
+    if include_parties or fields:
+        return []
+    search = ENDPOINTS["search"].model_validate({"type": search_type})
+    search_type = search.model_dump()["type"]
+    if search_type not in PARTY_LIST_SEARCH_TYPES:
         return []
     return list(PARTY_LIST_FIELDS)
 
