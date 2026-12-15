@@ -151,6 +151,17 @@ class TestValidateArguments:
         assert ENDPOINTS["search"]().type == "o"
         assert ENDPOINTS["search"](type="r").type == "r"
 
+    def test_search_alert_type_takes_only_recap_types(self):
+        """The server ignores `alert_type` except on RECAP queries."""
+        tool = MCP_TOOLS["create_search_alert"]
+        alert = {"name": "x", "query": "q=test&type=r", "rate": "off"}
+        for alert_type in ("r", "d"):
+            tool.validate_arguments({**alert, "alert_type": alert_type})
+        for alert_type in ("o", "oa"):
+            with pytest.raises(ToolError) as excinfo:
+                tool.validate_arguments({**alert, "alert_type": alert_type})
+            assert f"'{alert_type}' is not one of" in str(excinfo.value)
+
 
 class TestExplicitNullArguments:
     @pytest.mark.parametrize(

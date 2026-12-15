@@ -107,15 +107,19 @@ def omit_result_fields(
             result.pop(key, None)
 
 
-def prepare_count(count: int | str | None, query_id: str) -> int | str | None:
+def prepare_count(count: int | str | None, query_id: str) -> dict:
+    """The ``count`` output, with a ``count_hint`` when it is deferred."""
     if isinstance(count, int):
-        return count
-    elif isinstance(count, str):
-        return (
-            f"To get the count use the `get_counts` tool with "
-            f'query_id="{query_id}".'
-        )
-    return None
+        return {"count": count}
+    if isinstance(count, str):
+        return {
+            "count": None,
+            "count_hint": (
+                f'Use the `get_counts` tool with query_id="{query_id}" '
+                "to get the count."
+            ),
+        }
+    return {"count": None}
 
 
 async def prepare_has_more_str(

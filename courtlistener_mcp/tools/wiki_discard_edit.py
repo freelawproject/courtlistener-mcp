@@ -51,7 +51,7 @@ class WikiDiscardEditTool(MCPTool):
         except SessionUnavailableError as exc:
             raise SessionStoreError(
                 "The change couldn't be dropped just now; it expires on its "
-                f"own within {WIKI_EDIT_TTL_SECONDS // 60} minutes."
+                f"own within {WIKI_EDIT_TTL_SECONDS // 86400} days."
             ) from exc
         if proposal is None:
             return {

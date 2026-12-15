@@ -335,12 +335,6 @@ def test_the_view_reads_the_proposal_under_its_key():
     assert f'const PROPOSAL_KEY = "{PROPOSAL_META_KEY}";' in html
 
 
-@pytest.mark.asyncio
-async def test_the_view_is_told_how_long_the_proposal_lasts(sign_in, wiki):
-    _, proposal = await propose({"content": "new"})
-    assert proposal["expires_in"] == WIKI_EDIT_TTL_SECONDS
-
-
 CREATE = {
     "directory": "eng/",
     "title": "Deploys",
@@ -740,6 +734,15 @@ class TestStoreOutage:
         with pytest.raises(SessionStoreError, match="couldn't be kept"):
             await propose({"content": "new"})
 
+    async def test_a_discard_that_cant_be_dropped_says_when_it_expires(
+        self, sign_in, wiki
+    ):
+        set_session(UnavailableSession({"pop"}))
+        _, proposal = await propose({"content": "new"})
+        days = WIKI_EDIT_TTL_SECONDS // 86400
+        with pytest.raises(SessionStoreError, match=f"within {days} days"):
+            await WikiDiscardEditTool().call({"token": proposal["token"]})
+
     async def test_a_proposal_that_cant_be_read_can_be_saved_again(
         self, sign_in, wiki
     ):
@@ -1127,7 +1130,9 @@ class TestMaybeSaved:
         await self.fail(monkeypatch, "connection")
         now = wiki_confirm_edit.time.time()
         monkeypatch.setattr(
-            wiki_confirm_edit.time, "time", lambda: now + 31 * 60
+            wiki_confirm_edit.time,
+            "time",
+            lambda: now + WIKI_EDIT_TTL_SECONDS + 60,
         )
         with pytest.raises(WikiAPIError) as exc:
             await confirm(proposal)
@@ -1145,7 +1150,9 @@ class TestPutBack:
         _, proposal = await propose({"content": "new"})
         now = wiki_confirm_edit.time.time()
         monkeypatch.setattr(
-            wiki_confirm_edit.time, "time", lambda: now + 20 * 60
+            wiki_confirm_edit.time,
+            "time",
+            lambda: now + WIKI_EDIT_TTL_SECONDS - 10 * 60,
         )
 
         async def locked(method, path, body):

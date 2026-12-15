@@ -5,7 +5,7 @@
 **Create Search Alert**
 
 - **Source:** `courtlistener_mcp/tools/create_search_alert.py`
-- **Estimated definition size:** ~377 tokens (description ~24, input schema ~273; cl100k_base)
+- **Estimated definition size:** ~409 tokens (description ~24, input schema ~305; cl100k_base)
 - **Parameters:** 4 (3 required)
 - **Raw input schema:** [`create_search_alert.inputs.json`](./create_search_alert.inputs.json)
 
@@ -37,7 +37,7 @@ A name for the alert.
 
 string | object · **required**
 
-Search query as a URL query string (e.g. "q=test&court=scotus") or a structured dict (e.g. {"q": "test", "court": "scotus"}).
+Search query as a URL query string (e.g. "q=test&court=scotus") or a structured dict (e.g. {"q": "test", "court": "scotus"}). The alert's type is the query's `type`, defaulting to "o" (opinions); "oa" is oral arguments. For a RECAP query (`type` "r" or "d"), `alert_type` sets it instead.
 
 ### `rate`
 
@@ -47,6 +47,6 @@ Alert frequency: "rt" (real time), "dly" (daily), "wly" (weekly), "mly" (monthly
 
 ### `alert_type`
 
-enum · optional · one of: `"o"`, `"r"`, `"d"`, `"oa"`
+enum · optional · one of: `"r"`, `"d"`
 
-Optional alert type matching the search `type` in the query: "o" (opinion), "r" (recap), "d" (docket), or "oa" (oral argument). If omitted, the server infers it from the query.
+Required for a RECAP query (`type` "r" or "d") and used only for one: "d" alerts on new cases only, "r" on new cases and filings.
