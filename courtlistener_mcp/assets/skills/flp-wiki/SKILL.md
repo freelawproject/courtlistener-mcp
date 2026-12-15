@@ -195,8 +195,7 @@ the response.
   indexed, so `[[ count ]]` works but `[[ results.0.name ]]` doesn't.
   Integers get thousands separators, years and IDs included (`2,026`).
 - **Values are Markdown.** They're substituted before the page renders, so
-  `*`, `_` and links in a value take effect. To show a value literally, put
-  its placeholder in a code span.
+  `*`, `_` and links in a value take effect.
 - **Misses show.** A key that's missing or `null` leaves the placeholder as
   written, which makes typos easy to spot. Placeholders in code are never
   replaced, so you can document the syntax itself.

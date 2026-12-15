@@ -27,9 +27,12 @@ async def test_the_wiki_skill_is_listed(client):
     assert "wiki_propose_edit" in skill.frontmatter.root["description"]
 
 
-async def test_the_wiki_skill_reads_as_a_resource(client):
+async def test_the_wiki_skill_reads_as_a_resource():
     """Clients without the skills extension read it like any resource."""
-    [content] = await client.read_resource(WIKI_SKILL)
+    async with Client(create_mcp_server()) as client:
+        resources = await client.list_resources()
+        assert WIKI_SKILL in {str(resource.uri) for resource in resources}
+        [content] = await client.read_resource(WIKI_SKILL)
     assert content.mime_type == "text/markdown"
     assert content.text.startswith("---\nname: flp-wiki\n")
 
