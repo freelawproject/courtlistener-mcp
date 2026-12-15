@@ -73,8 +73,8 @@ def prepare_count(count: int | str | None, query_id: str) -> dict:
         return {
             "count": None,
             "count_hint": (
-                "The count was not computed. Use the `get_counts` tool "
-                f'with query_id="{query_id}" to get it.'
+                f'Use the `get_counts` tool with query_id="{query_id}" '
+                "to get the count."
             ),
         }
     return {"count": None}
