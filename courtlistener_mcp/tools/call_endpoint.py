@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from mcp.types import ToolAnnotations
 
 from courtlistener_mcp.lib.results import (
@@ -24,6 +26,7 @@ class CallEndpointTool(MCPTool):
     """
 
     name: str = "call_endpoint"
+    client_model_argument: ClassVar[str | None] = "query"
     annotations: ToolAnnotations = ToolAnnotations(
         title="Call API Endpoint",
         read_only_hint=True,
