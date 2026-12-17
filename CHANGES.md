@@ -17,6 +17,7 @@ Changes:
 
 Fixes:
 - Arguments the API client rejects, such as an unknown court in `search` or a filter `call_endpoint`'s endpoint doesn't have, now get the client's message for each field instead of a bare "Invalid request parameters"; a `search` filter that doesn't apply to the `type` names the types it does.
+- `call_endpoint` accepts `ordering` in `query` as another name for `order_by`.
 
 ### 1.3.4 - 2026-12-14
 

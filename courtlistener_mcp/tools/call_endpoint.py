@@ -64,7 +64,10 @@ class CallEndpointTool(MCPTool):
     async def call(self, arguments: dict) -> dict:
         """Call the call_endpoint tool."""
         endpoint_id = arguments["endpoint_id"]
-        query = arguments.get("query") or {}
+        query = dict(arguments.get("query") or {})
+        # Django REST Framework's default name for `order_by`.
+        if "ordering" in query and "order_by" not in query:
+            query["order_by"] = query.pop("ordering")
         num_results = arguments.get("num_results", DEFAULT_NUM_RESULTS)
         resource_name = endpoint_name(endpoint_id)
         async with self.get_client() as client:
