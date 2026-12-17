@@ -1,7 +1,9 @@
+from functools import cache
 from typing import Any, ClassVar
 
 from courtlistener.models import ENDPOINTS
 from mcp.types import ToolAnnotations
+from pydantic_core import ErrorDetails
 
 from courtlistener_mcp.lib.opinions import add_opinion_ids
 from courtlistener_mcp.lib.results import (
@@ -17,6 +19,22 @@ from courtlistener_mcp.lib.results import (
 from courtlistener_mcp.lib.schema import num_results_property, prepare_filter
 from courtlistener_mcp.settings import DEFAULT_NUM_RESULTS
 from courtlistener_mcp.tools.base import MCPTool
+
+
+@cache
+def search_filter_types() -> dict[str, list[str]]:
+    """The search types each search filter applies to."""
+    filter_types: dict[str, list[str]] = {}
+    for endpoint_name, endpoint in ENDPOINTS.items():
+        if endpoint_name.endswith("_search"):
+            properties = endpoint.model_json_schema()["properties"]
+            search_type = properties["type"]["const"]
+            for filter_name in properties:
+                if filter_name != "type":
+                    filter_types.setdefault(filter_name, []).append(
+                        search_type
+                    )
+    return filter_types
 
 
 class SearchTool(MCPTool):
@@ -42,18 +60,7 @@ class SearchTool(MCPTool):
         search_properties: dict[str, dict[str, Any]] = (
             search_endpoint.model_json_schema()["properties"]
         )
-
-        for endpoint_name, endpoint in ENDPOINTS.items():
-            if endpoint_name.endswith("_search"):
-                search_type_schema = endpoint.model_json_schema()
-                search_type = search_type_schema["properties"]["type"]["const"]
-                for filter_name in search_type_schema["properties"]:
-                    if filter_name == "type":
-                        continue
-                    search_properties[filter_name]["search_types"] = (
-                        search_properties[filter_name].get("search_types", [])
-                        + [search_type]
-                    )
+        filter_types = search_filter_types()
 
         updated_properties: dict[str, Any] = {
             "fields": {
@@ -83,7 +90,7 @@ class SearchTool(MCPTool):
         for filter_name, filter in list(search_properties.items()):
             # Add the valid types to the description
             if filter_name != "type":
-                search_types = filter.pop("search_types", [])
+                search_types = filter_types.get(filter_name, [])
                 filter["description"] = (
                     filter.get("description", "")
                     + "\n\n"
@@ -103,6 +110,24 @@ class SearchTool(MCPTool):
             "properties": updated_properties,
             "additionalProperties": False,
         }
+
+    def validation_error_message(
+        self, error: ErrorDetails, arguments: dict
+    ) -> str:
+        """Name the types a filter applies to when it doesn't apply to
+        the one searched."""
+        loc = error["loc"]
+        search_types = search_filter_types().get(str(loc[0])) if loc else None
+        if error["type"] == "extra_forbidden" and search_types:
+            search_type = (
+                arguments.get("type")
+                or ENDPOINTS["search"].model_fields["type"].default
+            )
+            return (
+                f"not a filter for type '{search_type}'. "
+                f"Valid when type in: {search_types}"
+            )
+        return super().validation_error_message(error, arguments)
 
     async def call(self, arguments: dict) -> dict:
         """Call the search tool."""

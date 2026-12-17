@@ -97,7 +97,6 @@ class TestOutcomeFor:
             error_outcome(ToolArgumentValidationError("m", "t", ["a"]))
             == "validation_error"
         )
-        assert error_outcome(_validation_error()) == "validation_error"
         assert (
             error_outcome(SessionDataNotFoundError("m", "t", "a"))
             == "session_data_not_found"
@@ -147,7 +146,6 @@ class TestOutcomeFor:
     def test_every_outcome_is_declared(self):
         seen = {
             error_outcome(ToolArgumentValidationError("m", "t", ["a"])),
-            error_outcome(_validation_error()),
             error_outcome(SessionDataNotFoundError("m", "t", "a")),
             error_outcome(UnauthorizedToolError("m", "t")),
             error_outcome(UpstreamCourtListenerError("m", "t", "503")),
@@ -168,6 +166,12 @@ class TestToolCallCounter:
         before = _count("metrics_ok_tool", "ok")
         await run_fake_tool(OK, "metrics_ok_tool")
         assert _count("metrics_ok_tool", "ok") == before + 1
+
+    async def test_client_validation_error_counts_validation_error(self):
+        before = _count("metrics_invalid_tool", "validation_error")
+        with pytest.raises(ToolArgumentValidationError):
+            await run_fake_tool(_validation_error(), "metrics_invalid_tool")
+        assert _count("metrics_invalid_tool", "validation_error") == before + 1
 
     async def test_rate_limit_counts_rate_limited(self):
         before = _count("metrics_429_tool", "rate_limited")

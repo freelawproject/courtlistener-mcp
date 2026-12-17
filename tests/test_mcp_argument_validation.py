@@ -28,6 +28,7 @@ from courtlistener_mcp.lib.schema import endpoint_ids
 from courtlistener_mcp.tools import MCP_TOOLS
 from courtlistener_mcp.tools.base import coerce_integral_floats
 from courtlistener_mcp.tools.read_document import ReadDocumentTool
+from tests.helpers import call_tool
 
 ENDPOINT_ID_TOOLS = [
     "get_endpoint_schema",
@@ -506,3 +507,57 @@ class TestIntegralFloatArguments:
         assert '"text":"' + "b" * 100 + '"' in text
         assert '"text":"' + "c" * 50 + '"' in text
         assert "chunk_index 99 is past the end" in text
+
+
+@pytest.mark.usefixtures("stdio_credential")
+class TestClientValidationErrors:
+    """Arguments the API client's models reject come back with the
+    client's message for each field, not a bare "Invalid request
+    parameters" (issue #138)."""
+
+    async def _error(self, name, arguments):
+        with pytest.raises(ToolArgumentValidationError) as excinfo:
+            await MCP_TOOLS[name].run(arguments)
+        return excinfo.value
+
+    async def test_search_filter_names_the_types_it_applies_to(self):
+        error = await self._error(
+            "search", {"type": "o", "appointer": "obama"}
+        )
+        assert str(error) == (
+            "Invalid arguments for tool 'search':\n"
+            "- appointer: not a filter for type 'o'. "
+            "Valid when type in: ['p']"
+        )
+        assert error.argument_names == ["appointer"]
+        assert error.error_kind == "extra_forbidden"
+
+    async def test_search_type_defaults_to_opinions(self):
+        error = await self._error("search", {"appointer": "obama"})
+        assert "not a filter for type 'o'" in str(error)
+
+    async def test_search_keeps_the_client_message(self):
+        error = await self._error("search", {"court": "notarealcourt"})
+        assert str(error).startswith(
+            "Invalid arguments for tool 'search':\n"
+            "- court: Invalid value 'notarealcourt' for court."
+        )
+        assert "Did you mean" in str(error)
+        assert "Value error" not in str(error)
+        assert error.error_kind == "value_error"
+
+    async def test_call_endpoint_reports_fields_under_query(self):
+        error = await self._error(
+            "call_endpoint",
+            {"endpoint_id": "dockets", "query": {"case_name": "x"}},
+        )
+        assert str(error) == (
+            "Invalid arguments for tool 'call_endpoint':\n"
+            "- query.case_name: Extra inputs are not permitted"
+        )
+        assert error.argument_names == ["query.case_name"]
+
+    async def test_client_sees_the_message(self):
+        result = await call_tool("search", {"type": "o", "appointer": "obama"})
+        assert result.is_error
+        assert "Valid when type in: ['p']" in result.content[0].text
