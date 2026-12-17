@@ -44,7 +44,10 @@
         "reimbursements",
         "spouse-incomes",
         "alerts",
-        "docket-alerts"
+        "docket-alerts",
+        "scotus-docket-metadata",
+        "scotus-docket-entries",
+        "scotus-documents"
       ],
       "description": "The endpoint to get an item from. Search is not an endpoint here; use the `search` tool."
     },
