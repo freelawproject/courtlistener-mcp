@@ -91,7 +91,7 @@ Court ID or space-separated list of IDs. State intermediate appellate courts use
 
 Valid when type in: ['o', 'r', 'rd', 'd', 'p', 'oa']
 
-This field has 470 valid choices. Examples: scotus (Supreme Court of the United States), ca1 (Court of Appeals for the First Circuit), ca2 (Court of Appeals for the Second Circuit), ca3 (Court of Appeals for the Third Circuit), ca4 (Court of Appeals for the Fourth Circuit), ...
+This field has 483 valid choices. Examples: scotus (Supreme Court of the United States), ca1 (Court of Appeals for the First Circuit), ca2 (Court of Appeals for the Second Circuit), ca3 (Court of Appeals for the Third Circuit), ca4 (Court of Appeals for the Fourth Circuit), ...
 
 Use the `get_choices` tool with field_name="court" to see all choices.
 
