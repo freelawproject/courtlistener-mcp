@@ -9,6 +9,18 @@
       "type": "integer",
       "description": "ID of the RECAP document to read."
     },
+    "scotus_document_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^(scotus_)?\\d+$"
+        }
+      ],
+      "description": "ID of the Supreme Court document to read: the `id` of a `scotus-documents` record, or the `uid` of a search result (e.g. `scotus_1255630`)."
+    },
     "cluster_id": {
       "type": "integer",
       "description": "ID of an opinion cluster (the `cluster_id` in search results).  Reads the case's main opinion; every opinion in the cluster (with type and author) is listed in `cluster_opinions`, so concurrences and dissents can be read by `opinion_id`."

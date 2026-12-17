@@ -33,6 +33,34 @@
       ],
       "description": "ID or list of IDs of RECAP documents to search (up to 10)."
     },
+    "scotus_document_id": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string",
+          "pattern": "^(scotus_)?\\d+$"
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string",
+                "pattern": "^(scotus_)?\\d+$"
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 10
+        }
+      ],
+      "description": "ID or list of IDs of Supreme Court documents to search (up to 10): the `id` of a `scotus-documents` record, or the `uid` of a search result (e.g. `scotus_1255630`)."
+    },
     "cluster_id": {
       "type": "integer",
       "description": "ID of an opinion cluster (the `cluster_id` in search results).  Searches the case's main opinion; every opinion in the cluster (with type and author) is listed in `cluster_opinions`, so concurrences and dissents can be searched by `opinion_id`."

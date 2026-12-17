@@ -78,7 +78,25 @@ def coerce_integral_floats(value: Any, schema: Mapping[str, Any]) -> Any:
 
 
 # The id arguments of the document tools, exactly one of which is given.
-DOCUMENT_ID_ARGUMENTS = ("opinion_id", "recap_document_id", "cluster_id")
+DOCUMENT_ID_ARGUMENTS = (
+    "opinion_id",
+    "recap_document_id",
+    "scotus_document_id",
+    "cluster_id",
+)
+
+# A Supreme Court document's id, or its `uid` in search results.
+SCOTUS_DOCUMENT_ID_SCHEMAS = [
+    {"type": "integer"},
+    {"type": "string", "pattern": r"^(scotus_)?\d+$"},
+]
+
+
+def parse_scotus_document_id(value: int | str | list) -> int | list[int]:
+    """The number in a Supreme Court document's id or ``uid``."""
+    if isinstance(value, list):
+        return [int(str(item).removeprefix("scotus_")) for item in value]
+    return int(str(value).removeprefix("scotus_"))
 
 
 async def resolve_document_arguments(
@@ -96,6 +114,13 @@ async def resolve_document_arguments(
         return "opinion", opinions[0]["id"], opinions
     if arguments.get("opinion_id") is not None:
         return "opinion", arguments["opinion_id"], []
+    scotus_document_id = arguments.get("scotus_document_id")
+    if scotus_document_id is not None:
+        return (
+            "scotus_document",
+            parse_scotus_document_id(scotus_document_id),
+            [],
+        )
     return "recap_document", arguments["recap_document_id"], []
 
 

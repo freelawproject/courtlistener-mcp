@@ -5,20 +5,21 @@
 **Read Document**
 
 - **Source:** `courtlistener_mcp/tools/read_document.py`
-- **Estimated definition size:** ~634 tokens (description ~277, input schema ~268; cl100k_base)
-- **Parameters:** 5 (0 required)
+- **Estimated definition size:** ~739 tokens (description ~291, input schema ~357; cl100k_base)
+- **Parameters:** 6 (0 required)
 - **Raw input schema:** [`read_document.inputs.json`](./read_document.inputs.json)
 
 ## Description
 
-Read the full text of a court opinion or RECAP document.
+Read the full text of a court opinion, RECAP document or Supreme
+Court document.
 
 Fetches the document text and either returns it in full or as one or
 more paginated chunks.  For opinions, uses the ``html_with_citations``
 field (the most complete text representation), falling back to the
-opinion's other text fields when it is empty.  For RECAP documents,
-uses ``plain_text``.  The response's ``text_source`` names the field
-the text came from.
+opinion's other text fields when it is empty.  For RECAP and Supreme
+Court documents, uses ``plain_text``.  The response's ``text_source``
+names the field the text came from.
 
 **Usage patterns**
 
@@ -34,7 +35,8 @@ the text came from.
   10).  Useful when you already know the chunk
   size from a previous call and want the next N pages at once.
 
-Input should include exactly one of opinion_id, recap_document_id, or cluster_id.
+Input should include exactly one of opinion_id, recap_document_id,
+scotus_document_id, or cluster_id.
 
 ## Annotations
 
@@ -59,6 +61,12 @@ ID of the opinion to read.
 integer · optional
 
 ID of the RECAP document to read.
+
+### `scotus_document_id`
+
+integer | string · optional
+
+ID of the Supreme Court document to read: the `id` of a `scotus-documents` record, or the `uid` of a search result (e.g. `scotus_1255630`).
 
 ### `cluster_id`
 

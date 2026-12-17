@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from courtlistener_mcp.exceptions import ToolArgumentValidationError
 from courtlistener_mcp.lib.documents import (
     OPINION_TEXT_FIELDS,
     fetch_document_text,
@@ -12,13 +13,19 @@ from courtlistener_mcp.session import get_session
 from courtlistener_mcp.tools.analyze_citations import AnalyzeCitationsTool
 from courtlistener_mcp.tools.read_document import ReadDocumentTool
 from courtlistener_mcp.tools.search_document import SearchDocumentTool
-from tests.helpers import FakeIterator
+from tests.helpers import FakeIterator, api_error, tool_result
 
 pytestmark = pytest.mark.usefixtures("memory_session")
 
 
-def serve(client, opinion: dict | None = None, recap: dict | None = None):
-    """Serve *opinion* and *recap* from *client*'s document endpoints."""
+def serve(
+    client,
+    opinion: dict | None = None,
+    recap: dict | None = None,
+    scotus: dict | None = None,
+):
+    """Serve *opinion*, *recap* and *scotus* from *client*'s document
+    endpoints."""
 
     def getter(record):
         async def get(document_id, fields=None):
@@ -28,6 +35,7 @@ def serve(client, opinion: dict | None = None, recap: dict | None = None):
 
     client.opinions.get.side_effect = getter(opinion)
     client.recap_documents.get.side_effect = getter(recap)
+    client.scotus_documents.get.side_effect = getter(scotus)
     return client
 
 
@@ -178,3 +186,71 @@ class TestTextSourceInResponses:
         output = await AnalyzeCitationsTool().call({"opinion_id": 1})
         assert output["text_source"] == "plain_text"
         assert output["notes"] == ["No citations found."]
+
+
+class TestScotusDocuments:
+    async def test_read_document(self, cl_client):
+        serve(cl_client, scotus={"plain_text": "brief"})
+        result = await ReadDocumentTool().call({"scotus_document_id": 7})
+        assert result == {
+            "scotus_document_id": 7,
+            "text_source": "plain_text",
+            "total_chars": 5,
+            "text": "brief",
+        }
+        cl_client.scotus_documents.get.assert_called_once_with(
+            7, fields=["plain_text"]
+        )
+        cl_client.recap_documents.get.assert_not_called()
+
+    async def test_search_several_documents(self, cl_client):
+        serve(cl_client, scotus={"plain_text": "a needle"})
+        result = await SearchDocumentTool().call(
+            {"scotus_document_id": [7, 8], "query": "needle"}
+        )
+        assert [
+            (r["scotus_document_id"], r["match_count"])
+            for r in result["results"]
+        ] == [(7, 1), (8, 1)]
+
+    @pytest.mark.parametrize("given", [7, "7", "scotus_7"])
+    async def test_takes_the_id_or_the_uid(self, cl_client, given):
+        serve(cl_client, scotus={"plain_text": "a needle"})
+        read = await tool_result(
+            ReadDocumentTool(), {"scotus_document_id": given}
+        )
+        assert read["scotus_document_id"] == 7
+        search = await tool_result(
+            SearchDocumentTool(),
+            {"scotus_document_id": [given, 8], "query": "needle"},
+        )
+        found = [r["scotus_document_id"] for r in search["results"]]
+        assert found == [7, 8]
+
+    @pytest.mark.parametrize("given", ["recap_7", "scotus_", "scotus_x"])
+    async def test_refuses_other_strings(self, cl_client, given):
+        with pytest.raises(ToolArgumentValidationError):
+            await ReadDocumentTool().run({"scotus_document_id": given})
+
+    async def test_cached_apart_from_recap_documents(self, cl_client):
+        serve(
+            cl_client,
+            recap={"plain_text": "pacer"},
+            scotus={"plain_text": "scotus"},
+        )
+        recap = await ReadDocumentTool().call({"recap_document_id": 7})
+        scotus = await ReadDocumentTool().call({"scotus_document_id": 7})
+        assert (recap["text"], scotus["text"]) == ("pacer", "scotus")
+
+    async def test_missing_document(self, cl_client):
+        cl_client.scotus_documents.get.side_effect = api_error(404)
+        result = await ReadDocumentTool().call({"scotus_document_id": 7})
+        assert result["error"] == "No Supreme Court document found with id 7."
+
+    async def test_no_text(self, cl_client):
+        serve(cl_client)
+        result = await ReadDocumentTool().call({"scotus_document_id": 7})
+        assert (
+            result["error"]
+            == "Text not available for Supreme Court document 7."
+        )
