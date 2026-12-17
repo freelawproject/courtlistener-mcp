@@ -188,6 +188,18 @@ class TestAddOpinionIds:
             }
         ]
 
+    def test_fields_filtering_keeps_a_scotus_uid(self):
+        results = [
+            {"id": None, "uid": "scotus_7", "description": "Brief"},
+            {"id": 5, "uid": None, "description": "Motion"},
+        ]
+        filtered, missing = filter_results_by_fields(results, ["description"])
+        assert filtered == [
+            {"uid": "scotus_7", "description": "Brief"},
+            {"description": "Motion"},
+        ]
+        assert not missing
+
     def test_does_not_clobber_existing_opinion_id(self):
         results = [{"opinion_id": 1, "opinions": [{"id": 2}]}]
         add_opinion_ids(results)
