@@ -13,7 +13,7 @@ Changes:
 - A proposed wiki edit or new page now waits 90 days for the user to save it, instead of 30 minutes. The review view keeps no clock of its own: a proposal that has expired is refused when the user clicks Save.
 - `count` in `search` and `call_endpoint` results is now always a number or `null`. When the API defers the count, it is `null` and a separate `count_hint` says to use `get_counts` with the `query_id`, instead of `count` holding that instruction.
 - Docket and RECAP search results (`type` `d` and `r`, also on `get_more_results`) leave out `attorney`, `attorney_id`, `firm`, `firm_id`, `party` and `party_id` unless `search`'s new `include_parties` is true or `fields` names them. One docket can list hundreds of attorneys and firms.
-- Upgrade `courtlistener-api-client` from 2.2.2 to 2.3.1, which adds the `scotus-docket-metadata`, `scotus-docket-entries` and `scotus-documents` endpoints to `call_endpoint`, `get_endpoint_item` and `get_endpoint_schema`, and accepts lookups such as `ocr_status__gte` on choice fields.
+- Upgrade `courtlistener-api-client` from 2.2.2 to 2.3.2, which adds the `scotus-docket-metadata`, `scotus-docket-entries` and `scotus-documents` endpoints to `call_endpoint`, `get_endpoint_item` and `get_endpoint_schema`, accepts lookups such as `ocr_status__gte` on choice fields, and lets `call_endpoint` sort by several fields, such as `-date_filed,-entry_number`.
 
 Fixes:
 - Arguments the API client rejects, such as an unknown court in `search` or a filter `call_endpoint`'s endpoint doesn't have, now get the client's message for each field instead of a bare "Invalid request parameters"; a `search` filter that doesn't apply to the `type` names the types it does.
