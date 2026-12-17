@@ -5,7 +5,7 @@
 **Pray for Document**
 
 - **Source:** `courtlistener_mcp/tools/pray_for_document.py`
-- **Estimated definition size:** ~317 tokens (description ~156, input schema ~75; cl100k_base)
+- **Estimated definition size:** ~352 tokens (description ~189, input schema ~75; cl100k_base)
 - **Parameters:** 1 (1 required)
 - **Raw input schema:** [`pray_for_document.inputs.json`](./pray_for_document.inputs.json)
 
@@ -18,6 +18,9 @@ Prayers are pooled across users: when anyone buys the document from
 PACER, it is added to CourtListener for free and everyone praying for
 it is emailed. Nothing is charged to the user, but fulfillment is not
 immediate and not guaranteed.
+
+Only PACER documents can be prayed for, not Supreme Court ones (those
+with a `uid` such as `scotus_1255630`).
 
 Only documents whose `is_available` is false need a prayer. This tool
 checks first and, if the document is already available, tells you to

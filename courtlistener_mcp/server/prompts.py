@@ -6,11 +6,11 @@ CourtListener MCP server: access to the CourtListener legal research API.
 
 # Data
 `search` covers RECAP (federal dockets, filings, parties and attorneys from
-PACER), opinions (case law), judges and oral arguments. For more detail on
-an object (dockets, clusters, opinions, parties, courts, judges' financial
-disclosures and more), check its endpoint's schema with
-`get_endpoint_schema`, then fetch it with `call_endpoint` or
-`get_endpoint_item`.
+PACER, plus Supreme Court dockets and filings), opinions (case law), judges
+and oral arguments. For more detail on an object (dockets, clusters,
+opinions, parties, courts, judges' financial disclosures and more), check
+its endpoint's schema with `get_endpoint_schema`, then fetch it with
+`call_endpoint` or `get_endpoint_item`.
 
 # Search
 For opinions, keyword search (the default) suits known phrases, names and
@@ -32,11 +32,11 @@ Case metadata (`case_name`, `date_filed`, `citations`, `judges`) is on
 cluster by `cluster_id`.
 
 # Reading documents
-Read opinion and RECAP text with `read_document` and `search_document`, not
-by requesting text fields from the endpoints. When fetching opinion or RECAP
-records with `call_endpoint` or `get_endpoint_item`, leave out the text
-fields (`html_with_citations`, `plain_text`, `html` and the like); they can
-be enormous.
+Read opinion, RECAP and Supreme Court document text with `read_document` and
+`search_document`, not by requesting text fields from the endpoints. When
+fetching those records with `call_endpoint` or `get_endpoint_item`, leave out
+the text fields (`html_with_citations`, `plain_text`, `html` and the like);
+they can be enormous.
 
 Opinion ids and cluster ids are separate id-spaces: a search result's
 `cluster_id` is not an opinion id. Pass its `opinion_id`, or pass
@@ -46,6 +46,21 @@ opinions (majority, concurrences, dissents), listed main first in
 a concurrence may qualify the holding, while a dissent contests it.
 
 Don't fetch PDFs directly: CourtListener's storage URLs aren't fetchable.
+
+# Supreme Court filings
+RECAP searches (`type` `r`, `rd` or `d`) return Supreme Court cases and
+filings alongside PACER ones; `court=scotus` limits a search to them. The
+Court's decisions are opinions (`type=o`).
+
+Supreme Court dockets have ordinary docket ids, but their documents and
+entries are kept apart from PACER's. In search results their `id` and
+`docket_entry_id` are null; `uid` (e.g. `scotus_1255630`) and
+`docket_entry_uid` identify them instead. Pass the `uid` to `read_document`
+or `search_document` as `scotus_document_id`. With `call_endpoint` and
+`get_endpoint_item`, use the number in it with `scotus-documents` or
+`scotus-docket-entries`, never `recap-documents` or `docket-entries`, where
+the same number is an unrelated PACER record. `scotus-docket-metadata` has a
+case's questions presented and whether it is a capital case.
 
 # Links
 Docket and opinion URLs need a segment after the id or they 404. Without a

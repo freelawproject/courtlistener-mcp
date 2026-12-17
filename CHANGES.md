@@ -14,6 +14,8 @@ Changes:
 - `count` in `search` and `call_endpoint` results is now always a number or `null`. When the API defers the count, it is `null` and a separate `count_hint` says to use `get_counts` with the `query_id`, instead of `count` holding that instruction.
 - Docket and RECAP search results (`type` `d` and `r`, also on `get_more_results`) leave out `attorney`, `attorney_id`, `firm`, `firm_id`, `party` and `party_id` unless `search`'s new `include_parties` is true or `fields` names them. One docket can list hundreds of attorneys and firms.
 - Upgrade `courtlistener-api-client` from 2.2.2 to 2.3.1, which adds the `scotus-docket-metadata`, `scotus-docket-entries` and `scotus-documents` endpoints to `call_endpoint`, `get_endpoint_item` and `get_endpoint_schema`, and accepts lookups such as `ocr_status__gte` on choice fields.
+- The server instructions and the `search` and `pray_for_document` descriptions explain Supreme Court filings: RECAP searches return them, their documents and entries are identified by `uid` and `docket_entry_uid` rather than `id` and `docket_entry_id`, they have their own endpoints, and they can't be prayed for.
+- `search` and `get_more_results` always keep a Supreme Court document's `uid` when `fields` is given, since its `id` is null.
 
 Fixes:
 -
