@@ -29,6 +29,7 @@ OPINION_TEXT_FIELDS = [
 DOCUMENT_TEXT_FIELDS = {
     "opinion": ("opinions", OPINION_TEXT_FIELDS),
     "recap_document": ("recap_documents", ["plain_text"]),
+    "scotus_document": ("scotus_documents", ["plain_text"]),
 }
 
 
@@ -114,9 +115,10 @@ async def fetch_opinion_text(
 
 
 def document_label(document_type: str) -> str:
-    return {"recap_document": "RECAP document"}.get(
-        document_type, document_type
-    )
+    return {
+        "recap_document": "RECAP document",
+        "scotus_document": "Supreme Court document",
+    }.get(document_type, document_type)
 
 
 def document_not_found(document_type: str, document_id: int) -> str:

@@ -9,6 +9,7 @@ from courtlistener_mcp.lib.documents import (
 )
 from courtlistener_mcp.tools.base import (
     DOCUMENT_ID_ARGUMENTS,
+    SCOTUS_DOCUMENT_ID_SCHEMAS,
     MCPTool,
     resolve_document_arguments,
 )
@@ -17,7 +18,8 @@ MAX_DOCS_PER_CALL = 10
 
 
 class SearchDocumentTool(MCPTool):
-    """Search for snippets within one or more court opinions or RECAP documents.
+    """Search for snippets within one or more court opinions, RECAP
+    documents or Supreme Court documents.
 
     Performs a case-insensitive literal search (similar to grep) and
     returns up to 20 matching excerpts per document with surrounding
@@ -34,7 +36,8 @@ class SearchDocumentTool(MCPTool):
     read the area around a match's ``position`` if you need more context.
     Each result's ``text_source`` names the text field that was searched.
 
-    Input should include exactly one of opinion_id, recap_document_id, or cluster_id.
+    Input should include exactly one of opinion_id, recap_document_id,
+    scotus_document_id, or cluster_id.
     """
 
     name: str = "search_document"
@@ -79,6 +82,23 @@ class SearchDocumentTool(MCPTool):
                     "description": (
                         "ID or list of IDs of RECAP documents to search "
                         f"(up to {MAX_DOCS_PER_CALL})."
+                    ),
+                },
+                "scotus_document_id": {
+                    "anyOf": [
+                        *SCOTUS_DOCUMENT_ID_SCHEMAS,
+                        {
+                            "type": "array",
+                            "items": {"anyOf": SCOTUS_DOCUMENT_ID_SCHEMAS},
+                            "minItems": 1,
+                            "maxItems": MAX_DOCS_PER_CALL,
+                        },
+                    ],
+                    "description": (
+                        "ID or list of IDs of Supreme Court documents to "
+                        f"search (up to {MAX_DOCS_PER_CALL}): the `id` of a "
+                        "`scotus-documents` record, or the `uid` of a "
+                        "search result (e.g. `scotus_1255630`)."
                     ),
                 },
                 "cluster_id": {

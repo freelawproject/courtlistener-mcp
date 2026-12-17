@@ -5,13 +5,14 @@
 **Search Document**
 
 - **Source:** `courtlistener_mcp/tools/search_document.py`
-- **Estimated definition size:** ~590 tokens (description ~202, input schema ~302; cl100k_base)
-- **Parameters:** 5 (1 required)
+- **Estimated definition size:** ~754 tokens (description ~213, input schema ~452; cl100k_base)
+- **Parameters:** 6 (1 required)
 - **Raw input schema:** [`search_document.inputs.json`](./search_document.inputs.json)
 
 ## Description
 
-Search for snippets within one or more court opinions or RECAP documents.
+Search for snippets within one or more court opinions, RECAP
+documents or Supreme Court documents.
 
 Performs a case-insensitive literal search (similar to grep) and
 returns up to 20 matching excerpts per document with surrounding
@@ -28,7 +29,8 @@ matches are returned.  Use ``read_document`` with ``chunk_index`` to
 read the area around a match's ``position`` if you need more context.
 Each result's ``text_source`` names the text field that was searched.
 
-Input should include exactly one of opinion_id, recap_document_id, or cluster_id.
+Input should include exactly one of opinion_id, recap_document_id,
+scotus_document_id, or cluster_id.
 
 ## Annotations
 
@@ -53,6 +55,12 @@ ID or list of IDs of opinions to search (up to 10).
 integer | array of integer · optional
 
 ID or list of IDs of RECAP documents to search (up to 10).
+
+### `scotus_document_id`
+
+integer | string | array of integer | string · optional
+
+ID or list of IDs of Supreme Court documents to search (up to 10): the `id` of a `scotus-documents` record, or the `uid` of a search result (e.g. `scotus_1255630`).
 
 ### `cluster_id`
 
