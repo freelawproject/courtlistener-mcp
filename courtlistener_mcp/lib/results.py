@@ -73,8 +73,11 @@ def filter_results_by_fields(
         {
             k: v
             for k, v in r.items()
-            # Always keep the opinion ids to avoid cluster_id confusion
-            if k in fields or k in ("opinion_id", "cluster_opinions")
+            # Always keep the opinion ids to avoid cluster_id confusion,
+            # and a Supreme Court document's `uid`, since its `id` is null
+            if k in fields
+            or k in ("opinion_id", "cluster_opinions")
+            or (k == "uid" and v is not None)
         }
         for r in results
     ]

@@ -17,6 +17,9 @@ class PrayForDocumentTool(MCPTool):
     it is emailed. Nothing is charged to the user, but fulfillment is not
     immediate and not guaranteed.
 
+    Only PACER documents can be prayed for, not Supreme Court ones (those
+    with a `uid` such as `scotus_1255630`).
+
     Only documents whose `is_available` is false need a prayer. This tool
     checks first and, if the document is already available, tells you to
     read it with `read_document` instead. Prayers count against a daily
