@@ -16,7 +16,7 @@ Changes:
 - Upgrade `courtlistener-api-client` from 2.2.2 to 2.3.1, which adds the `scotus-docket-metadata`, `scotus-docket-entries` and `scotus-documents` endpoints to `call_endpoint`, `get_endpoint_item` and `get_endpoint_schema`, and accepts lookups such as `ocr_status__gte` on choice fields.
 
 Fixes:
--
+- `call_endpoint` accepts `ordering` in `query` as another name for `order_by`.
 
 ### 1.3.4 - 2026-12-14
 
