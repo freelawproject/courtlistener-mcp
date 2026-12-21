@@ -5,6 +5,17 @@
 The following changes are not yet released, but are code complete:
 
 Features:
+-
+
+Changes:
+-
+
+Fixes:
+-
+
+### 1.3.5 - 2026-12-21
+
+Features:
 - Serve a `flp-wiki` skill (`skill://flp-wiki/SKILL.md`) with FastMCP's skills support: how the wiki is organized, how to find and read pages, the wiki's own Markdown syntax (`#path` links, alerts, button links, tabs, collapsible sections, the lead paragraph, @mentions) and how data sources fill `[[ key ]]` placeholders, including that their URLs must be on the wiki's allowlist. Clients that support the MCP skills extension discover it with `skills/list`; any client can read it as a resource. Skills live in `courtlistener_mcp/assets/skills/`, one folder each.
 - Previews in the wiki edit review view are styled by the wiki's own stylesheet and enhanced by its own scripts, so they look as the page does on the wiki: code blocks are highlighted, `{% tabs %}` groups have working tabs, and the view's hand-written approximation of the wiki's styles is gone. The files (the wiki's built stylesheet, its highlight.js theme, highlight.js and `code-blocks.js`) are copied from production, unchanged, into `courtlistener_mcp/assets/vendor/wiki/` and inlined into the view. The new `scripts/sync_wiki_assets.py` lists which files to copy, finds each through the wiki's static manifest and writes it, with its URL and SHA-256, and `--check` only compares; a new workflow runs the check weekly, on Mondays, and on pull requests that touch the copies, and opens an issue when production has moved on. A preview follows the device's light or dark setting, as the wiki does, rather than the host's theme. Previews leave out the wiki's copy buttons, images are still shown as labeled links, and each preview is still confined to its own box and shadow root.
 - `read_document` and `search_document` read Supreme Court documents, by the new `scotus_document_id`: the `id` of a `scotus-documents` record or the `uid` of a search result (`scotus_1255630`).
