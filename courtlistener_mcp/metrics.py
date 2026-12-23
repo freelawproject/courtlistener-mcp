@@ -55,8 +55,7 @@ Labels:
 oauth_registrations_total = Counter(
     "mcp_oauth_registrations_total",
     "OAuth clients registered with the MCP server, by source: dcr for a "
-    "registration request, legacy for a CourtListener-issued client id "
-    "recognised on first use",
+    "registration request",
     ["source"],
 )
 

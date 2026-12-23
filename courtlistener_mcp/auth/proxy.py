@@ -15,7 +15,6 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import (
-    ProxyDCRClient,
     RotatedRefreshToken,
     _hash_token,
 )
@@ -34,7 +33,6 @@ from mcp.server.auth.provider import RefreshToken, TokenError
 from mcp.server.auth.provider import TokenVerifier as TokenVerifierProtocol
 from mcp.server.auth.settings import ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.authentication import AuthCredentials
 from starlette.middleware import Middleware
@@ -70,8 +68,8 @@ from courtlistener_mcp.tokens import TokenKind
 logger = logging.getLogger(__name__)
 
 # The shape of a client id CourtListener issued when it was the authorization
-# server. Clients still holding one are recognised on first use.
-LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
+# server. Clients registered here get ids of another shape.
+COURTLISTENER_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
 
 # How long to wait for CourtListener's token endpoint to answer: longer than
 # CourtListener has been seen to take. Giving up early loses a refresh
@@ -91,8 +89,9 @@ _refresh_arrived_at: ContextVar[float | None] = ContextVar(
     "refresh_arrived_at", default=None
 )
 
-# Set while a /revoke request is handled (see MarkRevocation).
+# Set while a /revoke or an /authorize request is handled (see MarkRequest).
 _revoking: ContextVar[bool] = ContextVar("revoking", default=False)
+_authorizing: ContextVar[bool] = ContextVar("authorizing", default=False)
 
 
 class CourtListenerOAuthProxy(OAuthProxy):
@@ -375,39 +374,25 @@ class CourtListenerOAuthProxy(OAuthProxy):
                 cors = cast(CORSMiddleware, route.app)
                 cors.app = RetryRefreshPending(cors.app)
             if isinstance(route, Route) and route.path == "/revoke":
-                route.app = MarkRevocation(route.app)
+                route.app = MarkRequest(route.app, _revoking)
+            if isinstance(route, Route) and route.path == "/authorize":
+                route.app = MarkRequest(route.app, _authorizing)
         return routes + alias
 
     async def get_client(
         self, client_id: str
     ) -> OAuthClientInformationFull | None:
-        """Registered clients, plus clients registered with CourtListener
-        before this server became the authorization server, which are
-        registered here the first time they show up."""
-        client = await super().get_client(client_id)
-        if client is None:
-            if not LEGACY_CLIENT_ID.fullmatch(client_id):
-                return None
-            await super().register_client(
-                OAuthClientInformationFull(
-                    client_id=client_id,
-                    redirect_uris=[AnyUrl("http://localhost")],
-                    grant_types=["authorization_code", "refresh_token"],
-                    token_endpoint_auth_method="none",
-                )
-            )
-            oauth_registrations_total.labels(source="legacy").inc()
-            client = await super().get_client(client_id)
-        if (
-            client is not None
-            and LEGACY_CLIENT_ID.fullmatch(client_id)
-            and isinstance(client, ProxyDCRClient)
-        ):
-            # Registered on first use with a placeholder redirect URI; the
-            # real one is known only to CourtListener, so accept what the
-            # client presents, as DCR would have let it register anyway.
-            client.allow_unregistered_redirect_uris = True
-        return client
+        """Registered clients, except that a client id CourtListener issued
+        can't start a sign-in here: the client is told to register with this
+        server instead.
+
+        The ids this server used to register on first use can still refresh
+        and revoke the tokens they hold. Clients that sign in at
+        CourtListener don't come through here; they present CourtListener's
+        tokens (see ``load_access_token``)."""
+        if _authorizing.get() and COURTLISTENER_CLIENT_ID.fullmatch(client_id):
+            return None
+        return await super().get_client(client_id)
 
 
 class RetryRefreshPending:
@@ -432,19 +417,23 @@ class RetryRefreshPending:
             await response(scope, receive, send)
 
 
-class MarkRevocation:
-    """Mark a ``/revoke`` request, so that the proxy loads a rotated refresh
-    token presented to it and revoking that token ends its grant."""
+class MarkRequest:
+    """Set *mark* while a request is handled, for the proxy's methods that
+    answer it differently depending on the endpoint.
 
-    def __init__(self, app: ASGIApp) -> None:
+    ``/revoke``: a rotated refresh token is loaded, so that revoking it ends
+    its grant. ``/authorize``: see ``get_client``."""
+
+    def __init__(self, app: ASGIApp, mark: ContextVar[bool]) -> None:
         self.app = app
+        self.mark = mark
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        reset = _revoking.set(True)
+        reset = self.mark.set(True)
         try:
             await self.app(scope, receive, send)
         finally:
-            _revoking.reset(reset)
+            self.mark.reset(reset)
 
 
 class CourtListenerAuthBackend(BearerAuthBackend):
