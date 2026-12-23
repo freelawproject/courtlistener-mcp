@@ -388,6 +388,57 @@ class TestValidationErrorFingerprint:
         assert event["tags"]["release"] == "1.0"
         assert event["tags"]["model"] == "OpinionSearchEndpoint"
 
+    @staticmethod
+    async def _events_for(tool_name: str, arguments: dict) -> list[dict]:
+        import sentry_sdk
+        from sentry_sdk.transport import Transport
+
+        events: list[dict] = []
+
+        class Capture(Transport):
+            def capture_envelope(self, envelope):
+                event = envelope.get_event()
+                if event is not None:
+                    events.append(event)
+
+        client = sentry_sdk.Client(
+            dsn="https://key@sentry.invalid/1",
+            transport=Capture,
+            before_send=before_send,
+            default_integrations=False,
+        )
+        with sentry_sdk.isolation_scope() as scope:
+            scope.set_client(client)
+            with pytest.raises(ToolArgumentValidationError):
+                await MCP_TOOLS[tool_name].run(arguments)
+        client.close()
+        return events
+
+    @pytest.mark.usefixtures("stdio_credential")
+    async def test_call_endpoint_query_errors_still_reach_mcp_76(self):
+        """The client gets a readable tool error, which Sentry never sees;
+        the model's ValidationError is reported as before."""
+        [event] = await self._events_for(
+            "call_endpoint",
+            {"endpoint_id": "dockets", "query": {"case_name": "x"}},
+        )
+        assert event["fingerprint"] == ["endpoint-model-validation"]
+        assert event["tags"] == {
+            "model": "DocketsEndpoint",
+            "field": "case_name",
+            "error_kind": "extra_forbidden",
+        }
+
+    @pytest.mark.usefixtures("stdio_credential")
+    async def test_search_errors_still_reach_mcp_76(self):
+        [event] = await self._events_for("search", {"court": "notarealcourt"})
+        assert event["fingerprint"] == ["endpoint-model-validation"]
+        assert event["tags"] == {
+            "model": "SearchEndpoint",
+            "field": "court",
+            "error_kind": "value_error",
+        }
+
     def test_before_send_leaves_other_errors_alone(self):
         event = {}
         err = RuntimeError("boom")

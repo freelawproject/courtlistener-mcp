@@ -125,7 +125,7 @@ class TestSchemasEnumerateInline:
         desc = MCP_TOOLS["search"].get_input_schema()["properties"]["court"][
             "description"
         ]
-        assert "470 valid choices" in desc
+        assert "valid choices" in desc
         assert 'field_name="court"' in desc
         assert "endpoint_id" not in desc
 

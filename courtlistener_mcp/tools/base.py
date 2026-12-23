@@ -9,6 +9,7 @@ from functools import cached_property
 from typing import Any, ClassVar
 
 import httpx
+import sentry_sdk
 from courtlistener import AsyncCourtListener
 from courtlistener.exceptions import (
     CourtListenerAPIError,
@@ -19,7 +20,8 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.tools import Tool, ToolResult
 from jsonschema import Draft202012Validator
 from mcp.types import TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
+from pydantic_core import ErrorDetails
 
 from courtlistener_mcp.exceptions import (
     MissingDataError,
@@ -31,6 +33,8 @@ from courtlistener_mcp.exceptions import (
     UpstreamCourtListenerError,
     WikiAPIError,
     WikiToolError,
+    validation_error_fields,
+    validation_error_kinds,
 )
 from courtlistener_mcp.lib.opinions import resolve_cluster_opinions
 from courtlistener_mcp.lib.user_agent import mcp_user_agent
@@ -151,8 +155,11 @@ class MCPTool(Tool):
     # with the arguments and the API's `detail`; returned as `error`.
     client_error_messages: ClassVar[dict[int, str]] = {}
     suggest_usage_on_rate_limit: ClassVar[bool] = True
+    # The argument whose contents the API client's model validates, when
+    # it isn't the arguments themselves; its errors are reported under it.
+    client_model_argument: ClassVar[str | None] = None
+    # OAuth scopes a sign-in needs to see and call the tool.
     required_scopes: ClassVar[frozenset[str]] = frozenset()
-    """OAuth scopes a sign-in needs to see and call the tool."""
 
     def model_post_init(self, context: Any, /) -> None:
         super().model_post_init(context)
@@ -361,6 +368,10 @@ class MCPTool(Tool):
                 argument_names=["fields"],
                 error_kind="invalid_fields",
             ) from exc
+        except ValidationError as exc:
+            # Tool errors don't reach Sentry; MCP-76 tracks these.
+            sentry_sdk.capture_exception(exc)
+            raise self.translate_validation_error(exc, arguments) from exc
         except CourtListenerAPIError as exc:
             translated = await self.translate_api_error(exc, arguments)
             if isinstance(translated, ToolError):
@@ -394,6 +405,38 @@ class MCPTool(Tool):
         return ToolResult(
             content=[TextContent(type="text", text=dump_result(result))]
         )
+
+    def translate_validation_error(
+        self, exc: ValidationError, arguments: dict
+    ) -> ToolArgumentValidationError:
+        """The error to raise for arguments the API client's model
+        rejected, with the client's message for each field."""
+        parent = self.client_model_argument
+        messages = []
+        for error in exc.errors():
+            location = ".".join(
+                str(part)
+                for part in (parent, *error["loc"])
+                if part is not None
+            )
+            message = self.validation_error_message(error, arguments)
+            messages.append(f"{location}: {message}" if location else message)
+        fields = validation_error_fields(exc)
+        return ToolArgumentValidationError(
+            f"Invalid arguments for tool '{self.name}':\n- "
+            + "\n- ".join(messages),
+            tool_name=self.name,
+            argument_names=[f"{parent}.{field}" for field in fields]
+            if parent
+            else fields,
+            error_kind=",".join(validation_error_kinds(exc)),
+        )
+
+    def validation_error_message(
+        self, error: ErrorDetails, arguments: dict
+    ) -> str:
+        """The message for one field the API client's model rejected."""
+        return error["msg"].removeprefix("Value error, ")
 
     async def translate_api_error(
         self, exc: CourtListenerAPIError, arguments: dict

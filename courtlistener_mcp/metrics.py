@@ -18,7 +18,6 @@ from prometheus_client import (
 )
 from prometheus_client.core import GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
-from pydantic import ValidationError
 
 from courtlistener_mcp.exceptions import (
     SessionDataNotFoundError,
@@ -135,7 +134,7 @@ OUTCOMES = (
 
 def error_outcome(exc: BaseException) -> str:
     """Map a tool-call exception to a bounded outcome label."""
-    if isinstance(exc, (ToolArgumentValidationError, ValidationError)):
+    if isinstance(exc, ToolArgumentValidationError):
         return "validation_error"
     if isinstance(exc, SessionDataNotFoundError):
         return "session_data_not_found"
