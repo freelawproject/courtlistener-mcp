@@ -56,11 +56,12 @@ Supreme Court dockets have ordinary docket ids, but their documents and
 entries are kept apart from PACER's. In search results their `id` and
 `docket_entry_id` are null; `uid` (e.g. `scotus_1255630`) and
 `docket_entry_uid` identify them instead. Pass the `uid` to `read_document`
-or `search_document` as `scotus_document_id`. With `call_endpoint` and
-`get_endpoint_item`, use the number in it with `scotus-documents` or
-`scotus-docket-entries`, never `recap-documents` or `docket-entries`, where
-the same number is an unrelated PACER record. `scotus-docket-metadata` has a
-case's questions presented and whether it is a capital case.
+or `search_document` as `scotus_document_id`; if it isn't found, the entry
+has no document. With `call_endpoint` and `get_endpoint_item`, use the number
+in it with `scotus-documents` or `scotus-docket-entries`, never
+`recap-documents` or `docket-entries`, where the same number is an unrelated
+PACER record. `scotus-docket-metadata` has a case's questions presented and
+whether it is a capital case.
 
 # Links
 Docket and opinion URLs need a segment after the id or they 404. Without a
