@@ -12,7 +12,10 @@ import httpx
 import pytest
 from courtlistener.settings import get_api_base_url
 from key_value.aio.stores.memory import MemoryStore
+from mcp.shared.auth import OAuthClientInformationFull
+from pydantic import AnyUrl
 from redis.exceptions import ConnectionError as RedisConnectionError
+from starlette.testclient import TestClient
 
 from courtlistener_mcp.auth.proxy import (
     CourtListenerAuthBackend,
@@ -31,6 +34,8 @@ from courtlistener_mcp.session import (
 from courtlistener_mcp.settings import settings
 from courtlistener_mcp.tokens import TokenKind
 from tests.helpers import access_token, redis_session
+
+COURTLISTENER_ID = "kzzpskQh6z" * 4
 
 
 def run(coro):
@@ -889,36 +894,6 @@ class TestCourtListenerOAuthProxy:
             assert run(proxy.load_access_token("aaa.bbb.ccc")) is None
         check.assert_not_awaited()
 
-    def test_registers_a_legacy_client_on_first_use(self):
-        from courtlistener_mcp.metrics import oauth_registrations_total
-
-        counter = oauth_registrations_total.labels(source="legacy")
-        before = counter._value.get()
-        proxy = _auth_provider()
-        client = run(proxy.get_client("kzzpskQh6z" * 4))
-        assert client is not None
-        assert client.client_id == "kzzpskQh6z" * 4
-        assert counter._value.get() == before + 1
-        # The stored registration serves later loads without re-counting.
-        assert run(proxy.get_client("kzzpskQh6z" * 4)) is not None
-        assert counter._value.get() == before + 1
-
-    def test_a_legacy_client_may_use_its_real_redirect_uri(self):
-        """The placeholder registration must not pin a legacy client to
-        ``http://localhost``: its real redirect URI is known only to
-        CourtListener, so the proxy accepts the one it presents."""
-        from pydantic import AnyUrl
-
-        proxy = _auth_provider()
-        run(proxy.get_client("kzzpskQh6z" * 4))
-        # A fresh load from the store, as the authorize request sees it.
-        client = run(proxy.get_client("kzzpskQh6z" * 4))
-        for uri in (
-            "http://127.0.0.1:33418/oauth/callback",
-            "https://claude.ai/api/mcp/auth_callback",
-        ):
-            assert client.validate_redirect_uri(AnyUrl(uri)) == AnyUrl(uri)
-
     def test_a_dcr_client_is_held_to_its_registered_redirect_uris(self):
         from mcp.shared.auth import (
             InvalidRedirectUriError,
@@ -943,8 +918,89 @@ class TestCourtListenerOAuthProxy:
         with pytest.raises(InvalidRedirectUriError):
             client.validate_redirect_uri(AnyUrl("https://evil.test/callback"))
 
-    def test_an_unknown_non_legacy_client_stays_unknown(self):
-        assert run(_auth_provider().get_client("not-a-legacy-id")) is None
+    @pytest.mark.parametrize("client_id", ["an-id", COURTLISTENER_ID])
+    def test_an_unknown_client_stays_unknown(self, client_id):
+        assert run(_auth_provider().get_client(client_id)) is None
+
+
+class TestCourtListenerClientIds:
+    """Client ids from when CourtListener was the authorization server, which
+    this server used to register on first use."""
+
+    @pytest.fixture
+    def proxy(self):
+        """A proxy with one such id registered, and one of its own."""
+        proxy = _auth_provider()
+        for client_id in (COURTLISTENER_ID, "an-id"):
+            run(
+                proxy.register_client(
+                    OAuthClientInformationFull(
+                        client_id=client_id,
+                        redirect_uris=[AnyUrl("http://localhost")],
+                        grant_types=["authorization_code", "refresh_token"],
+                        token_endpoint_auth_method="none",
+                    )
+                )
+            )
+        return proxy
+
+    @pytest.fixture
+    def http(self, proxy, memory_session):
+        from courtlistener_mcp.server.main import create_mcp_server
+
+        app = create_mcp_server(auth=proxy).http_app(path="/")
+        with TestClient(
+            app, base_url=settings.mcp_base_url, follow_redirects=False
+        ) as http:
+            yield http
+
+    def authorize(self, http, client_id):
+        return http.get(
+            "/authorize",
+            params={
+                "client_id": client_id,
+                "redirect_uri": "http://localhost",
+                "response_type": "code",
+                "state": "a-state",
+                "scope": "openid api",
+                "code_challenge": "a" * 43,
+                "code_challenge_method": "S256",
+            },
+        )
+
+    def refresh(self, http, client_id):
+        return http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": "not-a-token",
+                "client_id": client_id,
+            },
+        )
+
+    @pytest.mark.parametrize("client_id", [COURTLISTENER_ID, "Z" * 40])
+    def test_are_told_to_register_when_they_sign_in(self, http, client_id):
+        """Whether or not this server has seen the id before."""
+        response = self.authorize(http, client_id)
+        assert response.status_code == 400
+        assert "location" not in response.headers
+        assert response.json()["registration_endpoint"].endswith("/register")
+
+    def test_other_clients_sign_in(self, http):
+        response = self.authorize(http, "an-id")
+        assert response.status_code == 302
+        assert response.headers["location"].startswith(
+            "https://example.test/o/authorize/?"
+        )
+
+    @pytest.mark.parametrize("client_id", [COURTLISTENER_ID, "Z" * 40])
+    def test_are_told_to_register_when_they_refresh(self, http, client_id):
+        response = self.refresh(http, client_id)
+        assert response.status_code == 401
+        assert response.json()["error"] == "invalid_client"
+
+    def test_other_clients_have_their_refresh_token_looked_up(self, http):
+        assert self.refresh(http, "an-id").json()["error"] == "invalid_grant"
 
 
 def _auth_provider():

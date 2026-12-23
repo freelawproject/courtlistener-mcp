@@ -15,7 +15,6 @@ from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.models import (
-    ProxyDCRClient,
     RotatedRefreshToken,
     _hash_token,
 )
@@ -34,7 +33,6 @@ from mcp.server.auth.provider import RefreshToken, TokenError
 from mcp.server.auth.provider import TokenVerifier as TokenVerifierProtocol
 from mcp.server.auth.settings import ClientRegistrationOptions
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.authentication import AuthCredentials
 from starlette.middleware import Middleware
@@ -70,8 +68,8 @@ from courtlistener_mcp.tokens import TokenKind
 logger = logging.getLogger(__name__)
 
 # The shape of a client id CourtListener issued when it was the authorization
-# server. Clients still holding one are recognised on first use.
-LEGACY_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
+# server. Clients registered here get ids of another shape.
+COURTLISTENER_CLIENT_ID = re.compile(r"[A-Za-z0-9]{40}")
 
 # How long to wait for CourtListener's token endpoint to answer: longer than
 # CourtListener has been seen to take. Giving up early loses a refresh
@@ -381,33 +379,15 @@ class CourtListenerOAuthProxy(OAuthProxy):
     async def get_client(
         self, client_id: str
     ) -> OAuthClientInformationFull | None:
-        """Registered clients, plus clients registered with CourtListener
-        before this server became the authorization server, which are
-        registered here the first time they show up."""
-        client = await super().get_client(client_id)
-        if client is None:
-            if not LEGACY_CLIENT_ID.fullmatch(client_id):
-                return None
-            await super().register_client(
-                OAuthClientInformationFull(
-                    client_id=client_id,
-                    redirect_uris=[AnyUrl("http://localhost")],
-                    grant_types=["authorization_code", "refresh_token"],
-                    token_endpoint_auth_method="none",
-                )
-            )
-            oauth_registrations_total.labels(source="legacy").inc()
-            client = await super().get_client(client_id)
-        if (
-            client is not None
-            and LEGACY_CLIENT_ID.fullmatch(client_id)
-            and isinstance(client, ProxyDCRClient)
-        ):
-            # Registered on first use with a placeholder redirect URI; the
-            # real one is known only to CourtListener, so accept what the
-            # client presents, as DCR would have let it register anyway.
-            client.allow_unregistered_redirect_uris = True
-        return client
+        """Registered clients, except those under a client id CourtListener
+        issued, which this server used to register on first use. They are told
+        to register with this server instead, whether they sign in or refresh.
+
+        Clients that sign in at CourtListener don't come through here; they
+        present CourtListener's tokens (see ``load_access_token``)."""
+        if COURTLISTENER_CLIENT_ID.fullmatch(client_id):
+            return None
+        return await super().get_client(client_id)
 
 
 class RetryRefreshPending:
