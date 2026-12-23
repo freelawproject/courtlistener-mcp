@@ -248,6 +248,7 @@ PRIVATE_FRAME_MODULES = (
 # wiki page content, edits, proposals and request bodies.
 SCRUBBED_KEYS = (
     "content",
+    "markdown",
     "edits",
     "proposal",
     "body",

@@ -140,6 +140,15 @@ async def test_read_page_accepts_a_path_or_a_page_url(
     wiki_get.assert_awaited_once_with(requested)
 
 
+async def test_read_page_returns_no_top_level_content(monkeypatch, sign_in):
+    """ChatGPT showed these results as empty when they had one."""
+    tool = WikiReadPageTool()
+    patch_wiki_get(monkeypatch, tool, {**SUMMARY, "content": "# Deploys"})
+    result = await tool.call({"path": "eng/deploys"})
+    assert "content" not in result
+    assert result["markdown"] == "# Deploys"
+
+
 @pytest.mark.parametrize(
     "arguments, params",
     [
@@ -268,11 +277,13 @@ async def test_text_comes_back_with_plain_newlines(
         else value
         for key, value in answer.items()
     }
-    if "content" in answer:
+    reads_a_page = "content" in answer
+    if reads_a_page:
         answer.update(crlf)
     patch_wiki_get(monkeypatch, tool, answer)
     result = await tool.call(arguments)
     pages = result.get("pages") or result.get("results") or [result]
     for page in pages:
         assert "\r" not in page["description"] + page["snippet"]
-        assert page["content"].count("\n") == 1
+        text = page["markdown" if reads_a_page else "content"]
+        assert text.count("\n") == 1

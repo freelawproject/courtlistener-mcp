@@ -14,7 +14,7 @@ class WikiReadPageTool(MCPTool):
     e.g. `engineering/deploys`. The page's `url` works too, as do links
     found in page content, such as `/c/engineering/deploys/`. An
     `#anchor` on any of them is ignored. Returns the page's path, title,
-    description, `updated_at`, `url` and its `content` as Markdown, with
+    description, `updated_at`, `url` and its content as `markdown`, with
     data placeholders filled in and wiki links resolved. It also gives
     the page's `revision` and whether you `can_edit` it; if you can, it
     gives the page's data source too (`data_source_url`, the JSON its
@@ -73,4 +73,9 @@ class WikiReadPageTool(MCPTool):
                 f"`in:{path}`.",
                 exc.status,
             ) from exc
-        return tidy_page(page)
+        # Not ``content``: ChatGPT showed these results as empty, apparently
+        # because the MCP result around them has a field by that name.
+        return {
+            "markdown" if key == "content" else key: value
+            for key, value in tidy_page(page).items()
+        }
