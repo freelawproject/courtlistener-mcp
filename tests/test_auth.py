@@ -166,6 +166,14 @@ class TestVerifyOauthToken:
             "expires_at": 1_900_000_000,
         }
 
+    def test_an_answer_that_is_not_json_is_no_answer(self):
+        """A maintenance page, say."""
+        response = http_response(200, None)
+        response.json = MagicMock(side_effect=ValueError)
+        client_patch, _ = patch_http(response)
+        with client_patch:
+            assert run(OAuthTokenVerifier().introspect("tok")) is None
+
     def test_posts_the_token_with_the_client_credentials(self):
         client_patch, http = patch_http(http_response(200, {"active": False}))
         with client_patch:

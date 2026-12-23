@@ -75,8 +75,9 @@ class OAuthTokenVerifier(CachedTokenVerifier):
 
     kind = TokenKind.OAUTH
 
-    async def check(self, token: str) -> TokenInfo | None:
-        """Introspect *token* at CourtListener with the server's client credentials."""
+    async def introspect(self, token: str) -> dict | None:
+        """What CourtListener says about *token*, asked with the server's
+        client credentials; None unless it's active."""
         if not (settings.oauth_client_id and settings.oauth_client_secret):
             logger.error(
                 "COURTLISTENER_OAUTH_CLIENT_ID and COURTLISTENER_OAUTH_CLIENT_SECRET "
@@ -107,8 +108,17 @@ class OAuthTokenVerifier(CachedTokenVerifier):
         if resp.status_code != 200:
             logger.warning("introspection returned HTTP %s", resp.status_code)
             return None
-        data = resp.json()
-        if not data.get("active"):
+        try:
+            data = resp.json()
+        except ValueError:
+            logger.warning("introspection didn't return JSON")
+            return None
+        return data if data.get("active") else None
+
+    async def check(self, token: str) -> TokenInfo | None:
+        """Who an active *token* belongs to, and what it may do."""
+        data = await self.introspect(token)
+        if data is None:
             return None
         sub = data.get("sub")
         if not sub:
