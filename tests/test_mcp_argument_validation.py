@@ -137,6 +137,56 @@ class TestValidateArguments:
             {"endpoint_id": "opinions", "item_id": 217512, "fields": ["id"]},
         )
 
+    @pytest.mark.parametrize(
+        "endpoint_id,item_id",
+        [
+            ("opinions", 217512),
+            ("opinions", "217512"),
+            ("courts", "scotus"),
+            # No `id` filter to say what its ids are.
+            ("prayers", "12"),
+        ],
+    )
+    def test_item_id_accepts_ids(self, endpoint_id, item_id):
+        MCP_TOOLS["get_endpoint_item"].validate_arguments(
+            {"endpoint_id": endpoint_id, "item_id": item_id},
+        )
+
+    @pytest.mark.parametrize("endpoint_id", ["opinions", "courts", "prayers"])
+    @pytest.mark.parametrize(
+        "item_id",
+        [
+            "",
+            "..",
+            "../dockets/1",
+            "%2e%2e%2fdockets",
+            "https://example.com/",
+            "1/",
+            "1?fields=id",
+            "1#x",
+            "1\\2",
+            "1\n",
+            "²",
+        ],
+    )
+    async def test_item_id_that_is_no_id_never_reaches_the_api(
+        self, endpoint_id, item_id, call_arguments
+    ):
+        tool = MCP_TOOLS["get_endpoint_item"]
+        seen = call_arguments(tool)
+        with pytest.raises(ToolArgumentValidationError) as excinfo:
+            await tool.run({"endpoint_id": endpoint_id, "item_id": item_id})
+        assert excinfo.value.argument_names == ["item_id"]
+        assert seen == {}
+
+    def test_word_is_no_id_where_ids_are_integers(self):
+        with pytest.raises(
+            ToolArgumentValidationError, match="`opinions` ids are integers"
+        ):
+            MCP_TOOLS["get_endpoint_item"].validate_arguments(
+                {"endpoint_id": "opinions", "item_id": "not-an-int"},
+            )
+
     @pytest.mark.parametrize("name", ENDPOINT_ID_TOOLS)
     def test_endpoint_id_description_points_at_the_search_tool(self, name):
         prop = MCP_TOOLS[name].get_input_schema()["properties"]["endpoint_id"]

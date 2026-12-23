@@ -2,7 +2,7 @@
 properties."""
 
 import json
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from courtlistener.models import ENDPOINTS, Endpoint
 
@@ -25,6 +25,12 @@ def endpoint_name(endpoint_id: str) -> str:
 def endpoint_model(endpoint_id: str) -> type[Endpoint]:
     """The model class for *endpoint_id*."""
     return ENDPOINTS[endpoint_name(endpoint_id)]
+
+
+def has_integer_id(endpoint_id: str) -> bool:
+    """Whether *endpoint_id*'s `id` filter takes integers."""
+    field = endpoint_model(endpoint_id).model_fields.get("id")
+    return field is not None and int in get_args(field.annotation)
 
 
 def is_search_endpoint_id(endpoint_id: object) -> bool:

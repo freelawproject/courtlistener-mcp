@@ -16,6 +16,7 @@ Changes:
 - Upgrade `courtlistener-api-client` from 2.2.2 to 2.3.4, which adds the `scotus-docket-metadata`, `scotus-docket-entries` and `scotus-documents` endpoints to `call_endpoint`, `get_endpoint_item` and `get_endpoint_schema`, accepts lookups such as `ocr_status__gte` on choice fields, lets `call_endpoint` sort by several fields, such as `-date_filed,-entry_number`, lets `search` filter by 13 more courts, including the Alien Terrorist Removal Court (`atrc`), checks `fields` on the `scotus-*` and `visualizations/json` endpoints, accepts the fields of nested records in `fields`, such as `recap_documents__id`, and drops `increment-event`, which only accepts POST.
 
 Fixes:
+- `get_endpoint_item` checks that `item_id` looks like an id before calling CourtListener: digits only where the endpoint's ids are integers, otherwise letters, digits, `_` and `-`. A word given for an integer id used to come back as "not found", and an id with slashes or dots, such as `../courts/scotus`, could fetch from another path.
 - Arguments the API client rejects, such as an unknown court in `search` or a filter `call_endpoint`'s endpoint doesn't have, now get the client's message for each field instead of a bare "Invalid request parameters"; a `search` filter that doesn't apply to the `type` names the types it does.
 - `call_endpoint` accepts `ordering` in `query` as another name for `order_by`.
 
