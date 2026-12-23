@@ -5,7 +5,7 @@
 **Get Endpoint Schema**
 
 - **Source:** `courtlistener_mcp/tools/get_endpoint_schema.py`
-- **Estimated definition size:** ~398 tokens (description ~43, input schema ~274; cl100k_base)
+- **Estimated definition size:** ~394 tokens (description ~43, input schema ~270; cl100k_base)
 - **Parameters:** 1 (1 required)
 - **Raw input schema:** [`get_endpoint_schema.inputs.json`](./get_endpoint_schema.inputs.json)
 
@@ -31,6 +31,6 @@ search endpoint and often include more detailed metadata.
 
 ### `endpoint_id`
 
-enum · **required** · one of: `"dockets"`, `"bankruptcy-information"`, `"originating-court-information"`, `"docket-entries"`, `"recap-documents"`, `"courts"`, `"audio"`, `"clusters"`, `"opinions"`, `"opinions-cited"`, `"tag"`, `"people"`, `"positions"`, `"retention-events"`, `"educations"`, `"schools"`, `"political-affiliations"`, `"sources"`, `"aba-ratings"`, `"parties"`, `"attorneys"`, `"recap-fetch"`, `"recap-query"`, `"fjc-integrated-database"`, `"tags"`, `"docket-tags"`, `"prayers"`, `"increment-event"`, `"visualizations/json"`, `"visualizations"`, `"agreements"`, `"debts"`, `"financial-disclosures"`, `"gifts"`, `"investments"`, `"non-investment-incomes"`, `"disclosure-positions"`, `"reimbursements"`, `"spouse-incomes"`, `"alerts"`, `"docket-alerts"`, `"scotus-docket-metadata"`, `"scotus-docket-entries"`, `"scotus-documents"`
+enum · **required** · one of: `"dockets"`, `"bankruptcy-information"`, `"originating-court-information"`, `"docket-entries"`, `"recap-documents"`, `"courts"`, `"audio"`, `"clusters"`, `"opinions"`, `"opinions-cited"`, `"tag"`, `"people"`, `"positions"`, `"retention-events"`, `"educations"`, `"schools"`, `"political-affiliations"`, `"sources"`, `"aba-ratings"`, `"parties"`, `"attorneys"`, `"recap-fetch"`, `"recap-query"`, `"fjc-integrated-database"`, `"tags"`, `"docket-tags"`, `"prayers"`, `"visualizations/json"`, `"visualizations"`, `"agreements"`, `"debts"`, `"financial-disclosures"`, `"gifts"`, `"investments"`, `"non-investment-incomes"`, `"disclosure-positions"`, `"reimbursements"`, `"spouse-incomes"`, `"alerts"`, `"docket-alerts"`, `"scotus-docket-metadata"`, `"scotus-docket-entries"`, `"scotus-documents"`
 
 The endpoint to get the schema for. Search is not an endpoint here; use the `search` tool.
