@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +15,7 @@ from key_value.aio.adapters.pydantic import PydanticAdapter
 from starlette.testclient import TestClient
 
 from courtlistener_mcp.auth.consent import (
+    ANSWERED_SECONDS,
     APPROVAL_SECONDS,
     WEB_LINK_SCHEMES,
     AnsweredApproval,
@@ -331,6 +334,42 @@ class TestSignIn:
         release.assert_not_awaited()
         assert second.headers["location"] == first.headers["location"]
 
+    def test_only_one_of_two_answers_at_once_counts(
+        self, server, browser, courtlistener
+    ):
+        """Both requests find the approval before either claims it."""
+        client_id = register(browser)
+        page = consent(browser, client_id)
+        find = CourtListenerOAuthProxy._pending_approval
+        both_found_it = threading.Barrier(2, timeout=10)
+
+        async def find_together(self, request, approval_id):
+            pending = await find(self, request, approval_id)
+            both_found_it.wait()
+            return pending
+
+        def answer_from_a_tab(action):
+            tab = new_browser(server)
+            tab.cookies.update(browser.cookies)
+            return answer(tab, page, action)
+
+        with (
+            patch.object(
+                CourtListenerOAuthProxy, "_pending_approval", find_together
+            ),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            approved, denied = pool.map(answer_from_a_tab, ("approve", "deny"))
+
+        assert {approved.status_code, denied.status_code} == {302, 400}
+        if approved.status_code == 302:
+            courtlistener.revoke.assert_not_awaited()
+            code = query(approved.headers["location"])["code"]
+            assert redeem(browser, client_id, code).status_code == 200
+        else:
+            assert "location" not in approved.headers
+            courtlistener.revoke.assert_awaited_once_with("cl-refresh")
+
     def test_two_connections_at_once(self, browser):
         pages = [consent(browser, register(browser)) for _ in range(2)]
         for page in pages:
@@ -341,6 +380,9 @@ class TestSignIn:
         for attribute in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"):
             assert attribute.lower() in cookie.lower()
         assert "domain" not in cookie.lower()
+        # Long enough for a second click on an answer given at the deadline.
+        lasts = APPROVAL_SECONDS + ANSWERED_SECONDS
+        assert f"max-age={lasts};" in cookie.lower()
 
     def test_an_abandoned_approval_is_stored_with_an_expiry(self, browser):
         with patch.object(

@@ -205,7 +205,9 @@ class ApproveAfterSignIn:
         redirect.set_cookie(
             self._approval_cookie(approval_id),
             browser_secret,
-            max_age=APPROVAL_SECONDS,
+            # It also has to outlast an answer given at the last moment, for
+            # a second click on it.
+            max_age=APPROVAL_SECONDS + ANSWERED_SECONDS,
             secure=self._proxy._is_https,
             httponly=True,
             samesite="lax",
