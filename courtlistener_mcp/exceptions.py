@@ -228,8 +228,9 @@ def before_send(event, hint):
     return event
 
 
-# Modules whose frames hold private wiki page content, or a confirmation
-# token, in local variables of any name: their variables aren't sent. The
+# Modules whose frames hold private wiki page content, a confirmation token
+# or a user's CourtListener tokens, in local variables of any name: their
+# variables aren't sent. The
 # event scrubber (``SCRUBBED_KEYS``) catches the same values under known
 # names in other frames, such as a tool's ``arguments``.
 PRIVATE_FRAME_MODULES = (
@@ -237,6 +238,7 @@ PRIVATE_FRAME_MODULES = (
     "courtlistener_mcp.lib.wiki",
     "courtlistener_mcp.tools.wiki_",
     "courtlistener_mcp.session",
+    "courtlistener_mcp.auth.consent",
     # Its frames hold the call's context, arguments and all.
     "courtlistener_mcp.server.middleware",
 )

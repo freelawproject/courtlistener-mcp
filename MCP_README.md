@@ -100,7 +100,7 @@ The server accepts two kinds of credential. Interactive clients should use OAuth
 
 ### OAuth 2.0
 
-The MCP server is an OAuth 2.1 authorization server for MCP clients and brokers the CourtListener login behind it. Clients register with the server using [Dynamic Client Registration](https://datatracker.ietf.org/doc/html/rfc7591), send the user to its authorize endpoint, and receive tokens the server issues itself; the user logs in and consents at CourtListener, and the server keeps the resulting CourtListener tokens, encrypted, and uses them for API calls on the user's behalf.
+The MCP server is an OAuth 2.1 authorization server for MCP clients and brokers the CourtListener login behind it. Clients register with the server using [Dynamic Client Registration](https://datatracker.ietf.org/doc/html/rfc7591), send the user to its authorize endpoint, and receive tokens the server issues itself; the user logs in at CourtListener, then approves the client on the server's own consent page, which names the client, the account and where the access goes, and the server keeps the resulting CourtListener tokens, encrypted, and uses them for API calls on the user's behalf.
 
 - **Authorization server**: the MCP server itself, discovered through `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`
 - **Scopes**: `openid`, `api`, `wiki`, `email`, `profile`

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Allow access to CourtListener?</title>
+<link rel="icon" href="{{ icons/favicon.svg }}" type="image/svg+xml">
+<style>
+{{ css/base.css }}
+{{ css/card.css }}
+</style>
+</head>
+<body>
+<header><img src="{{ icons/favicon.svg }}" alt="">CourtListener MCP</header>
+<main>
+<h1>Allow <bdi>$app</bdi> to use your CourtListener account?</h1>
+<p>It's asking to connect through the CourtListener MCP server.</p>
+
+<form method="post" action="/consent">
+<input type="hidden" name="approval" value="$approval">
+
+<h2>Your account</h2>
+<div class="destination account">
+<strong><bdi>$username</bdi></strong>
+<button type="submit" name="action" value="switch" class="link">Use a different account</button>
+</div>
+
+<h2>Access will go to</h2>
+<div class="destination">
+<strong><bdi>$destination</bdi></strong>
+<div class="address">$redirect_uri</div>
+</div>
+<p class="caution">Apps choose their own names, so check where access will go. If you didn't just try to connect an app, choose Deny.</p>
+
+<h2>It will be able to</h2>
+<ul>
+$permissions
+</ul>
+
+<div class="actions">
+<button type="submit" name="action" value="deny">Deny</button>
+<button type="submit" name="action" value="approve" class="allow">Allow</button>
+</div>
+</form>
+</main>
+<footer>
+<a href="https://wiki.free.law/c/terms/courtlistener/courtlistenercom-terms-of-service-and-policies#terms-of-service">Terms of Service</a>
+&middot;
+<a href="https://wiki.free.law/c/terms/courtlistener/courtlistenercom-terms-of-service-and-policies#privacy-policy">Privacy Policy</a>
+</footer>
+</body>
+</html>
