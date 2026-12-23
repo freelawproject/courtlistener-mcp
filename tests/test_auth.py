@@ -968,6 +968,16 @@ class TestCourtListenerClientIds:
             },
         )
 
+    def refresh(self, http, client_id):
+        return http.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": "not-a-token",
+                "client_id": client_id,
+            },
+        )
+
     @pytest.mark.parametrize("client_id", [COURTLISTENER_ID, "Z" * 40])
     def test_are_told_to_register_when_they_sign_in(self, http, client_id):
         """Whether or not this server has seen the id before."""
@@ -983,22 +993,14 @@ class TestCourtListenerClientIds:
             "https://example.test/o/authorize/?"
         )
 
-    @pytest.mark.parametrize(
-        ("client_id", "error"),
-        [(COURTLISTENER_ID, "invalid_grant"), ("Z" * 40, "invalid_client")],
-    )
-    def test_only_one_seen_before_can_refresh(self, http, client_id, error):
-        """A known id gets as far as having its refresh token looked up."""
-        response = http.post(
-            "/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": "not-a-token",
-                "client_id": client_id,
-            },
-        )
+    @pytest.mark.parametrize("client_id", [COURTLISTENER_ID, "Z" * 40])
+    def test_are_told_to_register_when_they_refresh(self, http, client_id):
+        response = self.refresh(http, client_id)
         assert response.status_code == 401
-        assert response.json()["error"] == error
+        assert response.json()["error"] == "invalid_client"
+
+    def test_other_clients_have_their_refresh_token_looked_up(self, http):
+        assert self.refresh(http, "an-id").json()["error"] == "invalid_grant"
 
 
 def _auth_provider():

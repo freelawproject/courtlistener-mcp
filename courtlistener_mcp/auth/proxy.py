@@ -89,9 +89,8 @@ _refresh_arrived_at: ContextVar[float | None] = ContextVar(
     "refresh_arrived_at", default=None
 )
 
-# Set while a /revoke or an /authorize request is handled (see MarkRequest).
+# Set while a /revoke request is handled (see MarkRevocation).
 _revoking: ContextVar[bool] = ContextVar("revoking", default=False)
-_authorizing: ContextVar[bool] = ContextVar("authorizing", default=False)
 
 
 class CourtListenerOAuthProxy(OAuthProxy):
@@ -374,23 +373,19 @@ class CourtListenerOAuthProxy(OAuthProxy):
                 cors = cast(CORSMiddleware, route.app)
                 cors.app = RetryRefreshPending(cors.app)
             if isinstance(route, Route) and route.path == "/revoke":
-                route.app = MarkRequest(route.app, _revoking)
-            if isinstance(route, Route) and route.path == "/authorize":
-                route.app = MarkRequest(route.app, _authorizing)
+                route.app = MarkRevocation(route.app)
         return routes + alias
 
     async def get_client(
         self, client_id: str
     ) -> OAuthClientInformationFull | None:
-        """Registered clients, except that a client id CourtListener issued
-        can't start a sign-in here: the client is told to register with this
-        server instead.
+        """Registered clients, except those under a client id CourtListener
+        issued, which this server used to register on first use. They are told
+        to register with this server instead, whether they sign in or refresh.
 
-        The ids this server used to register on first use can still refresh
-        and revoke the tokens they hold. Clients that sign in at
-        CourtListener don't come through here; they present CourtListener's
-        tokens (see ``load_access_token``)."""
-        if _authorizing.get() and COURTLISTENER_CLIENT_ID.fullmatch(client_id):
+        Clients that sign in at CourtListener don't come through here; they
+        present CourtListener's tokens (see ``load_access_token``)."""
+        if COURTLISTENER_CLIENT_ID.fullmatch(client_id):
             return None
         return await super().get_client(client_id)
 
@@ -417,23 +412,19 @@ class RetryRefreshPending:
             await response(scope, receive, send)
 
 
-class MarkRequest:
-    """Set *mark* while a request is handled, for the proxy's methods that
-    answer it differently depending on the endpoint.
+class MarkRevocation:
+    """Mark a ``/revoke`` request, so that the proxy loads a rotated refresh
+    token presented to it and revoking that token ends its grant."""
 
-    ``/revoke``: a rotated refresh token is loaded, so that revoking it ends
-    its grant. ``/authorize``: see ``get_client``."""
-
-    def __init__(self, app: ASGIApp, mark: ContextVar[bool]) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.mark = mark
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        reset = self.mark.set(True)
+        reset = _revoking.set(True)
         try:
             await self.app(scope, receive, send)
         finally:
-            self.mark.reset(reset)
+            _revoking.reset(reset)
 
 
 class CourtListenerAuthBackend(BearerAuthBackend):

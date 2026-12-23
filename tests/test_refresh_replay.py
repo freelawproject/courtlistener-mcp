@@ -38,7 +38,7 @@ from courtlistener_mcp.auth.proxy import (
     UPSTREAM_CONNECT_TIMEOUT_SECONDS,
     UPSTREAM_TIMEOUT_SECONDS,
     CourtListenerOAuthProxy,
-    MarkRequest,
+    MarkRevocation,
     RetryRefreshPending,
     _revoking,
 )
@@ -566,7 +566,7 @@ class TestRevocation:
             if isinstance(route, Route) and route.path == "/revoke"
         ]
 
-        assert isinstance(revoke_route.app, MarkRequest)
+        assert isinstance(revoke_route.app, MarkRevocation)
 
     @pytest.mark.parametrize("hint", [None, "refresh_token", "access_token"])
     async def test_a_revocation_request_ends_a_rotated_tokens_grant(
@@ -612,9 +612,7 @@ class TestRevocation:
             seen.append(_revoking.get())
             await JSONResponse({})(scope, receive, send)
 
-        app = Starlette(
-            routes=[Route("/revoke", MarkRequest(endpoint, _revoking))]
-        )
+        app = Starlette(routes=[Route("/revoke", MarkRevocation(endpoint))])
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as http:
