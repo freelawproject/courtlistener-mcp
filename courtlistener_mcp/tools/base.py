@@ -14,6 +14,7 @@ from courtlistener import AsyncCourtListener
 from courtlistener.exceptions import (
     CourtListenerAPIError,
     InvalidFieldsError,
+    InvalidIDError,
 )
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_access_token
@@ -367,6 +368,13 @@ class MCPTool(Tool):
                 tool_name=self.name,
                 argument_names=["fields"],
                 error_kind="invalid_fields",
+            ) from exc
+        except InvalidIDError as exc:
+            raise ToolArgumentValidationError(
+                str(exc),
+                tool_name=self.name,
+                argument_names=["id"],
+                error_kind="invalid_id",
             ) from exc
         except ValidationError as exc:
             # Tool errors don't reach Sentry; MCP-76 tracks these.

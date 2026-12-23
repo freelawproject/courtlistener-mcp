@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from courtlistener.exceptions import InvalidFieldsError
+from courtlistener.exceptions import InvalidFieldsError, InvalidIDError
 from courtlistener.models.generated.endpoints.opinion_search import (
     OpinionSearchEndpoint,
 )
@@ -192,6 +192,13 @@ class TestRunErrorClassification:
         assert excinfo.value.argument_names == ["fields"]
         assert excinfo.value.error_kind == "invalid_fields"
         assert "case_nam" in str(excinfo.value)
+
+    async def test_invalid_id_maps_to_argument_validation(self):
+        error = InvalidIDError("Invalid id 'x': `dockets` ids are integers.")
+        with pytest.raises(ToolArgumentValidationError) as excinfo:
+            await run_fake_tool(error)
+        assert excinfo.value.error_kind == "invalid_id"
+        assert str(excinfo.value) == str(error)
 
     async def test_4xx_stays_plain_tool_error(self):
         error = api_error(404, {"detail": "Not found."})
