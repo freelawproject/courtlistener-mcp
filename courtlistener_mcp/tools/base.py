@@ -373,7 +373,7 @@ class MCPTool(Tool):
             raise ToolArgumentValidationError(
                 str(exc),
                 tool_name=self.name,
-                argument_names=["id"],
+                argument_names=["item_id"],
                 error_kind="invalid_id",
             ) from exc
         except ValidationError as exc:

@@ -197,6 +197,7 @@ class TestRunErrorClassification:
         error = InvalidIDError("Invalid id 'x': `dockets` ids are integers.")
         with pytest.raises(ToolArgumentValidationError) as excinfo:
             await run_fake_tool(error)
+        assert excinfo.value.argument_names == ["item_id"]
         assert excinfo.value.error_kind == "invalid_id"
         assert str(excinfo.value) == str(error)
 
