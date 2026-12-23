@@ -42,6 +42,9 @@ class SearchTool(MCPTool):
 
     `absolute_url` is a relative path; prefix it with
     `https://www.courtlistener.com`. Pass IDs, not URLs, to other tools.
+
+    RECAP results include Supreme Court documents, whose `id` is null: use
+    their `uid` instead.
     """
 
     name: str = "search"

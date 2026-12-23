@@ -5,7 +5,7 @@
 **Search**
 
 - **Source:** `courtlistener_mcp/tools/search.py`
-- **Estimated definition size:** ~2952 tokens (description ~46, input schema ~2832; cl100k_base)
+- **Estimated definition size:** ~2977 tokens (description ~69, input schema ~2832; cl100k_base)
 - **Parameters:** 47 (0 required)
 - **Raw input schema:** [`search.inputs.json`](./search.inputs.json)
 
@@ -15,6 +15,9 @@ Search for case law, dockets, judges, and oral arguments.
 
 `absolute_url` is a relative path; prefix it with
 `https://www.courtlistener.com`. Pass IDs, not URLs, to other tools.
+
+RECAP results include Supreme Court documents, whose `id` is null: use
+their `uid` instead.
 
 ## Annotations
 
