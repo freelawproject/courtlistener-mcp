@@ -43,6 +43,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from courtlistener_mcp.auth.consent import ApproveAfterSignIn
 from courtlistener_mcp.auth.refresh import (
     REFRESH_LOCK_SECONDS,
     REFRESH_REPLAY_SECONDS,
@@ -93,7 +94,7 @@ _refresh_arrived_at: ContextVar[float | None] = ContextVar(
 _revoking: ContextVar[bool] = ContextVar("revoking", default=False)
 
 
-class CourtListenerOAuthProxy(OAuthProxy):
+class CourtListenerOAuthProxy(ApproveAfterSignIn, OAuthProxy):
     """Authorization server for MCP clients that brokers CourtListener
     logins and also accepts CourtListener API tokens."""
 
@@ -102,9 +103,12 @@ class CourtListenerOAuthProxy(OAuthProxy):
         super().__init__(
             token_verifier=self.courtlistener_verifier,
             forward_resource=False,
+            # Approval is ApproveAfterSignIn's, not FastMCP's: FastMCP asks
+            # before the user has signed in, so it can't say which account.
             require_authorization_consent="external",
             **kwargs,
         )
+        self._init_approvals()
         self._refresh_replay_store = PydanticAdapter[RefreshReplay](
             key_value=self._client_storage,
             pydantic_model=RefreshReplay,

@@ -1,0 +1,33 @@
+/* A small standalone page: the brand in the corner, and one card. */
+body { margin: 0; padding: 1rem; }
+main, footer { max-width: 36rem; margin-inline: auto; }
+header { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1rem; font-weight: 600; }
+header img { width: 2rem; height: 2rem; }
+main { border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem 1.5rem; }
+h1 { margin: 0 0 0.5rem; font-size: 1.4rem; line-height: 1.3; }
+h2 { margin: 0.9rem 0 0.35rem; font-size: 1rem; }
+p { margin: 0 0 0.75rem; }
+bdi, .address { overflow-wrap: anywhere; }
+ul { margin: 0; padding-left: 1.25rem; }
+li { margin-bottom: 0.25rem; }
+.destination { background: var(--panel); border-radius: 6px; padding: 0.6rem 1rem; }
+.destination strong { display: block; font-size: 1.1rem; }
+.address { color: var(--muted); font-family: var(--mono); font-size: 0.75rem; }
+.account { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 1rem; }
+.caution { margin: 0.6rem 0 0; font-size: 0.875rem; }
+.actions { display: flex; gap: 0.75rem; margin-top: 1.25rem; }
+button { flex: 1; padding: 0.65rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; }
+button.link { flex: none; padding: 0; border: 0; background: none; color: var(--accent); font-weight: 400; font-size: 0.875rem; text-decoration: underline; }
+button.allow { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+button:hover { filter: brightness(0.95); }
+button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+footer { margin-top: 1rem; font-size: 0.875rem; color: var(--muted); }
+/* Wide enough for the brand to sit beside the card instead of above it. */
+@media (min-width: 64rem) {
+  /* Centered; the auto margins give way when the card needs the room. */
+  body { display: flex; flex-direction: column; min-height: 100vh; }
+  main, footer { width: 100%; }
+  main { margin-top: auto; }
+  main:last-child, footer { margin-bottom: auto; }
+  header { position: absolute; top: 1rem; left: 1.25rem; }
+}
