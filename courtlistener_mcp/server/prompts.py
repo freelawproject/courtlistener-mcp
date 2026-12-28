@@ -61,6 +61,9 @@ has no document. With `call_endpoint` and `get_endpoint_item`, use the number
 in `uid` with `scotus-documents` and the number in `docket_entry_uid` with
 `scotus-docket-entries`. Never use them with `recap-documents` or
 `docket-entries`, where the same number is an unrelated PACER record.
+To list entries in filing order, which `scotus-docket-entries` can't do, use
+`search` with `type=rd`, `q=docket_id:<id>` and
+`order_by=entry_date_filed desc` (or `asc`).
 `scotus-docket-metadata` has a case's questions presented and whether it is
 a capital case.
 
