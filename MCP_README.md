@@ -19,6 +19,7 @@ It is the same data that powers [courtlistener.com](https://www.courtlistener.co
 - [Connect a client](#connect-a-client)
   - [Claude.ai and Claude Desktop](#claudeai-and-claude-desktop)
   - [Claude Code](#claude-code)
+  - [Agent Foundation (a13n)](#agent-foundation-a13n)
   - [Other MCP clients](#other-mcp-clients)
 - [Authentication](#authentication)
   - [OAuth 2.0](#oauth-20)
@@ -83,6 +84,23 @@ claude mcp add --transport http courtlistener https://mcp.courtlistener.com/
 ```
 
 The first time you call a CourtListener tool, Claude Code will open a browser window for the OAuth flow. Run `/mcp` inside Claude Code to inspect connection state.
+
+### Agent Foundation (a13n)
+
+CourtListener is listed as a built-in remote MCP preset in [Agent Foundation (`a13n`)](https://a13n.dev/integrations/#courtlistener). In **Harness UI**, save the following YAML configuration and complete CourtListener OAuth sign-in when prompted:
+
+```yaml
+schema_version: "2"
+kind: mcp_server
+id: mcp-courtlistener
+name: CourtListener
+transport:
+  url: https://mcp.courtlistener.com/
+  oauth:
+    registration: dcr
+```
+
+In **Service Console**, add `https://mcp.courtlistener.com/` as a remote Streamable HTTP MCP server with OAuth.
 
 ### Other MCP clients
 
